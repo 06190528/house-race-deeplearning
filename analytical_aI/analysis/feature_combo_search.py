@@ -1,0 +1,313 @@
+"""
+全候補特徴量の組み合わせ最適化（2段階ハイブリッド探索）
+
+Phase 1: Sequential Forward Selection（逐次前向き選択）
+  - 空集合から、追加するとROIが最大になる特徴量を1つずつ貪欲に追加。
+  - 計算量: O(n^2) ≈ 400評価。n_seeds=5, inner_optuna=20 で高速評価。
+  - ROIが改善しなくなった時点で停止し、良い初期解を高速特定する。
+
+Phase 2: Optuna TPE（Bayesian最適化）
+  - Phase 1 の結果を warm start としてキューに投入。
+  - n_seeds=10, inner_optuna=30 で精密評価。
+  - outer_trials=300 試行、TPESampler で有望領域を集中探索。
+
+速度目安:
+  Phase1: 約15〜25分（候補数×追加ラウンド数に依存）
+  Phase2: 約60〜90分（300試行 × ~15秒/試行）
+"""
+import sys
+import os
+import numpy as np
+import pandas as pd
+import lightgbm as lgb
+from lightgbm.callback import early_stopping, log_evaluation
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import optuna
+
+project_root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
+if project_root not in sys.path:
+    sys.path.append(project_root)
+
+from analytical_aI.config.index import DATA_PATH, TRAIN_RATIO
+from analytical_aI.data.loader import load_and_split_data
+from analytical_aI.data.preprocessor import CAT_COLS, ALL_CANDIDATE_COLS
+
+optuna.logging.set_verbosity(optuna.logging.WARNING)
+
+# 全29候補特徴量
+CANDIDATE_FEATURES = ALL_CANDIDATE_COLS
+
+
+def softmax(x):
+    e_x = np.exp(x - np.max(x))
+    return e_x / e_x.sum()
+
+
+def calculate_roi(df, bet_threshold, win_rate_threshold, race_budget=100):
+    mask = (df['expected_value'] > bet_threshold) & (df['predicted_win_rate'] > win_rate_threshold)
+    value_bets = df[mask].copy()
+    if value_bets.empty:
+        return 0.0, 0
+    prob_sums = value_bets.groupby('race_id')['predicted_win_rate'].transform('sum')
+    value_bets['bet_amount'] = race_budget * (value_bets['predicted_win_rate'] / prob_sums)
+    value_bets['return'] = np.where(
+        value_bets['label'] == 3,
+        value_bets['bet_amount'] * value_bets['odds'],
+        0.0
+    )
+    bet_races = value_bets['race_id'].nunique()
+    total_investment = bet_races * race_budget
+    total_return = value_bets['return'].sum()
+    roi = (total_return / total_investment) * 100 if total_investment > 0 else 0.0
+    return roi, bet_races
+
+
+def run_single_seed(seed, train_df, unseen_df, features, inner_optuna_trials):
+    unique_races = sorted(train_df['race_id'].unique())
+    split_idx = int(len(unique_races) * 0.8)
+    train_races = set(unique_races[:split_idx])
+    val_races   = set(unique_races[split_idx:])
+
+    t_df = train_df[train_df['race_id'].isin(train_races)].copy()
+    v_df = train_df[train_df['race_id'].isin(val_races)].copy()
+
+    cat_features = [f for f in CAT_COLS if f in features]
+
+    model = lgb.LGBMRanker(
+        objective="lambdarank", metric="ndcg", boosting_type="gbdt",
+        n_estimators=1000, learning_rate=0.05, num_leaves=63,
+        importance_type="gain", random_state=seed, n_jobs=1,
+    )
+    model.fit(
+        t_df[features], t_df['label'],
+        group=t_df.groupby('race_id', sort=False).size().tolist(),
+        eval_set=[(v_df[features], v_df['label'])],
+        eval_group=[v_df.groupby('race_id', sort=False).size().tolist()],
+        eval_at=[3, 5],
+        categorical_feature=cat_features if cat_features else 'auto',
+        callbacks=[early_stopping(stopping_rounds=50), log_evaluation(period=-1)],
+    )
+
+    df = unseen_df.copy()
+    df['predicted_score'] = model.predict(df[features])
+    df['predicted_win_rate'] = df.groupby('race_id')['predicted_score'].transform(
+        lambda x: softmax(x.values)
+    )
+    df['expected_value'] = df['predicted_win_rate'] * df['odds']
+
+    all_races  = sorted(df['race_id'].unique())
+    split      = len(all_races) // 2
+    df_optuna  = df[df['race_id'].isin(all_races[:split])]
+    df_test    = df[df['race_id'].isin(all_races[split:])]
+    total_races = df['race_id'].nunique()
+
+    sampler = optuna.samplers.TPESampler(seed=seed)
+    study   = optuna.create_study(direction="maximize", sampler=sampler)
+
+    def objective(trial):
+        bt = trial.suggest_float("bet_threshold", 1.1, 2.0)
+        wt = trial.suggest_float("win_rate_threshold", 0.07, 0.20)
+        roi, bet_races = calculate_roi(df_optuna, bt, wt)
+        if bet_races < total_races * 0.25:
+            return 0.0
+        return roi
+
+    study.optimize(objective, n_trials=inner_optuna_trials)
+
+    roi, _ = calculate_roi(
+        df_test,
+        study.best_params['bet_threshold'],
+        study.best_params['win_rate_threshold'],
+    )
+    return roi
+
+
+def evaluate_combo(train_df, unseen_df, features, n_seeds, inner_optuna):
+    """n_seeds を並列実行して平均ROIと標準偏差を返す。"""
+    seeds = [42 + i for i in range(n_seeds)]
+    with ThreadPoolExecutor(max_workers=n_seeds) as executor:
+        futures = {
+            executor.submit(run_single_seed, s, train_df, unseen_df, features, inner_optuna): s
+            for s in seeds
+        }
+        rois = [f.result() for f in as_completed(futures)]
+    return float(np.mean(rois)), float(np.std(rois))
+
+
+# ---------------------------------------------------------------------------
+# Phase 1: Sequential Forward Selection（逐次前向き選択）
+# ---------------------------------------------------------------------------
+
+def sequential_forward_selection(train_df, unseen_df, available, n_seeds=5, inner_optuna=20):
+    """
+    空集合から出発し、追加するとROIが最も高くなる特徴量を1つずつ追加する。
+    前のラウンドより改善しなくなった時点で停止。
+    """
+    selected = []
+    remaining = list(available)
+    best_roi = -np.inf
+    round_num = 0
+
+    print("\n" + "=" * 60)
+    print("Phase 1: Sequential Forward Selection")
+    print(f"  候補特徴量: {len(remaining)}個  n_seeds={n_seeds}  inner_optuna={inner_optuna}")
+    print("=" * 60)
+
+    while remaining:
+        round_num += 1
+        round_best_roi = -np.inf
+        round_best_feat = None
+
+        for feat in remaining:
+            candidate = selected + [feat]
+            if len(candidate) < 3:
+                # 特徴量が少なすぎると学習不安定なためスキップ
+                continue
+            mean_roi, _ = evaluate_combo(train_df, unseen_df, candidate, n_seeds, inner_optuna)
+            if mean_roi > round_best_roi:
+                round_best_roi = mean_roi
+                round_best_feat = feat
+
+        if round_best_feat is None:
+            break
+
+        if round_best_roi <= best_roi:
+            print(f"  Round {round_num}: 改善なし（ROI={round_best_roi:.2f}% <= {best_roi:.2f}%）→ 終了")
+            break
+
+        selected.append(round_best_feat)
+        remaining.remove(round_best_feat)
+        best_roi = round_best_roi
+        print(f"  Round {round_num:>2}: +{round_best_feat:<40} ROI={best_roi:.2f}%  計{len(selected)}特徴量")
+
+    print(f"\nPhase 1 完了: ROI={best_roi:.2f}%  特徴量数={len(selected)}")
+    print(f"  選択特徴量: {selected}")
+    return selected, best_roi
+
+
+# ---------------------------------------------------------------------------
+# Phase 2: Optuna TPE（Bayesian最適化）
+# ---------------------------------------------------------------------------
+
+def run_optuna_search(train_df, unseen_df, available, warm_start_features,
+                      outer_trials=300, n_seeds=10, inner_optuna=30):
+    """
+    Optuna TPE で特徴量の包含/除外を最適化。
+    warm_start_features を最初の試行としてキューに投入する。
+    """
+    trial_results = []
+
+    def objective(trial):
+        features = [f for f in available if trial.suggest_categorical(f'use_{f}', [True, False])]
+        if len(features) < 5:
+            return 0.0
+
+        mean_roi, std_roi = evaluate_combo(train_df, unseen_df, features, n_seeds, inner_optuna)
+
+        is_best = not trial_results or mean_roi > max(r['roi'] for r in trial_results)
+        marker = " ★ 新ベスト" if is_best else ""
+        print(
+            f"  [Trial {trial.number+1:>3}/{outer_trials}] "
+            f"ROI={mean_roi:.2f}% ± {std_roi:.2f}%  "
+            f"特徴量={len(features)}{marker}"
+        )
+
+        trial_results.append({'trial': trial.number + 1, 'features': features[:], 'roi': mean_roi, 'std': std_roi})
+        return mean_roi
+
+    study = optuna.create_study(
+        direction="maximize",
+        sampler=optuna.samplers.TPESampler(seed=42),
+    )
+
+    # Phase 1 の結果を warm start として先頭に投入
+    if warm_start_features:
+        warm_params = {f'use_{f}': (f in warm_start_features) for f in available}
+        study.enqueue_trial(warm_params)
+        print(f"  Warm start: Phase1特徴量セット({len(warm_start_features)}個)を先頭試行として投入")
+
+    study.optimize(objective, n_trials=outer_trials)
+
+    return trial_results
+
+
+# ---------------------------------------------------------------------------
+# メイン
+# ---------------------------------------------------------------------------
+
+def main(
+    phase1_seeds=5,
+    phase1_inner=20,
+    phase2_trials=300,
+    phase2_seeds=10,
+    phase2_inner=30,
+):
+    print("データ読み込み中...")
+    train_df, unseen_df = load_and_split_data(DATA_PATH, TRAIN_RATIO)
+
+    available = [f for f in CANDIDATE_FEATURES if f in train_df.columns]
+    print(f"\n候補特徴量: {len(available)}個")
+    print(f"  {available}")
+    print(f"\nPhase1設定: n_seeds={phase1_seeds}, inner_optuna={phase1_inner}")
+    print(f"Phase2設定: outer_trials={phase2_trials}, n_seeds={phase2_seeds}, inner_optuna={phase2_inner}")
+
+    # --- Phase 1 ---
+    phase1_features, phase1_roi = sequential_forward_selection(
+        train_df, unseen_df, available,
+        n_seeds=phase1_seeds,
+        inner_optuna=phase1_inner,
+    )
+
+    # --- Phase 2 ---
+    print("\n" + "=" * 60)
+    print("Phase 2: Optuna TPE（Bayesian最適化）")
+    print("=" * 60)
+    trial_results = run_optuna_search(
+        train_df, unseen_df, available,
+        warm_start_features=phase1_features,
+        outer_trials=phase2_trials,
+        n_seeds=phase2_seeds,
+        inner_optuna=phase2_inner,
+    )
+
+    # --- 結果出力 ---
+    top = sorted(trial_results, key=lambda x: x['roi'], reverse=True)[:10]
+
+    print("\n" + "=" * 60)
+    print("TOP 10 特徴量セット（Phase 2）")
+    print("=" * 60)
+    for i, r in enumerate(top, 1):
+        print(f"\n[{i}位] ROI={r['roi']:.2f}% ± {r['std']:.2f}%  特徴量数={len(r['features'])}")
+        print(f"  {r['features']}")
+
+    # Phase1 と Phase2 の両方のベストを比較
+    all_results = [{'features': phase1_features, 'roi': phase1_roi, 'std': 0.0, 'phase': 'Phase1'}]
+    for r in trial_results:
+        all_results.append({**r, 'phase': 'Phase2'})
+    overall_best = max(all_results, key=lambda x: x['roi'])
+
+    print(f"\n{'='*60}")
+    print(f"総合ベスト ({overall_best.get('phase', '')})")
+    print(f"  ROI      : {overall_best['roi']:.2f}%")
+    print(f"  特徴量数 : {len(overall_best['features'])}")
+    print(f"{'='*60}")
+    print("\n>>> FEATURE_COLS にコピーしてください <<<")
+    print(overall_best['features'])
+
+
+if __name__ == "__main__":
+    import argparse
+    parser = argparse.ArgumentParser(description="全候補特徴量の組み合わせ最適化（2段階ハイブリッド探索）")
+    parser.add_argument("--phase1-seeds",  type=int, default=5,   help="Phase1のシード数")
+    parser.add_argument("--phase1-inner",  type=int, default=20,  help="Phase1の内部Optuna試行数")
+    parser.add_argument("--phase2-trials", type=int, default=300, help="Phase2のOuter試行数")
+    parser.add_argument("--phase2-seeds",  type=int, default=10,  help="Phase2のシード数")
+    parser.add_argument("--phase2-inner",  type=int, default=30,  help="Phase2の内部Optuna試行数")
+    args = parser.parse_args()
+    main(
+        phase1_seeds=args.phase1_seeds,
+        phase1_inner=args.phase1_inner,
+        phase2_trials=args.phase2_trials,
+        phase2_seeds=args.phase2_seeds,
+        phase2_inner=args.phase2_inner,
+    )
