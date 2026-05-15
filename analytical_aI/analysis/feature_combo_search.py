@@ -37,12 +37,13 @@ optuna.logging.set_verbosity(optuna.logging.WARNING)
 FIXED_FEATURES = FEATURE_COLS
 
 # 今回探索する新候補特徴量
-# rank_trend_5, horse_fast_pace_rank_ratio は採用済み（FEATURE_COLS固定）
+# 以下は combo search（20260516）で不採用（19特徴量ベースで改善なし）:
+#   race_pace_zscore, horse_slow_pace_rank_ratio, horse_pace_sensitivity, frame_number
 NEW_CANDIDATES = [
-    "race_pace_zscore",
-    "horse_slow_pace_rank_ratio",
-    "horse_pace_sensitivity",
-    "frame_number",
+    "avg_time_gap_normalized",      # 過去走の勝ち馬とのタイム差率 expanding 平均
+    "race_last3f_zscore",           # 後半3Fペース z-score
+    "horse_fast_close_rank_ratio",  # 後半速いレースでの着順
+    "horse_slow_close_rank_ratio",  # 後半遅いレースでの着順
 ]
 
 CANDIDATE_FEATURES = ALL_CANDIDATE_COLS
