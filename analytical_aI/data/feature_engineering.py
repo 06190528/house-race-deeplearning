@@ -250,6 +250,49 @@ def calculate_running_style(df: pd.DataFrame) -> pd.Series:
     return result.reindex(work.index)
 
 
+def calculate_jockey_trainer_win_rate(df: pd.DataFrame) -> pd.Series:
+    """
+    騎手×調教師コンビの過去勝率（ベイズ平滑化・全期間expanding）を返す。
+    コンビ実績が少ない場合はグローバル平均に引き寄せる（C=3.0）。
+    """
+    jockey_col = next((c for c in ["jockey_id", "jockey"] if c in df.columns), None)
+    if jockey_col is None or "trainer_id" not in df.columns:
+        return pd.Series(0.0, index=df.index)
+
+    C = 3.0
+    work = df[[jockey_col, "trainer_id", "race_id", "rank"]].copy()
+    work["rank"] = pd.to_numeric(work["rank"], errors="coerce")
+    work["is_win"] = np.where(work["rank"].notna(), (work["rank"] == 1).astype(float), np.nan)
+    global_mean = work["is_win"].mean()
+
+    work_sorted = work.sort_values([jockey_col, "trainer_id", "race_id"])
+    rides = work_sorted.groupby([jockey_col, "trainer_id"]).cumcount()
+    wins = work_sorted.groupby([jockey_col, "trainer_id"])["is_win"].transform(
+        lambda x: x.shift(1).fillna(0).cumsum()
+    )
+    result = (wins + C * global_mean) / (rides + C)
+    return pd.Series(result.values, index=work_sorted.index).reindex(work.index)
+
+
+def calculate_popularity_features(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    人気順位に関する特徴量を追加する。
+    - prev_popularity: 前走の人気順位
+    - popularity_change: 今回人気 - 前走人気（マイナス = 評価上昇）
+    """
+    if "horse_id" not in df.columns or "popularity" not in df.columns:
+        return df
+
+    work = df[["horse_id", "race_id", "popularity"]].copy()
+    work["popularity"] = pd.to_numeric(work["popularity"], errors="coerce")
+    work_sorted = work.sort_values(["horse_id", "race_id"])
+
+    prev_pop = work_sorted.groupby("horse_id")["popularity"].transform(lambda x: x.shift(1))
+    df["prev_popularity"] = prev_pop.reindex(work.index)
+    df["popularity_change"] = df["popularity"] - df["prev_popularity"]
+    return df
+
+
 def calculate_historical_pci(df: pd.DataFrame) -> pd.DataFrame:
     """馬の過去レースにおける自身のPCIと、レース全体PCI(RPCI)の近走平均を返す。"""
     work = df[["horse_id", "race_id", "time", "last_3f", "distance"]].copy()

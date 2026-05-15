@@ -18,7 +18,6 @@ Phase 2: Optuna TPE（Bayesian最適化）
 import sys
 import os
 import numpy as np
-import pandas as pd
 import lightgbm as lgb
 from lightgbm.callback import early_stopping, log_evaluation
 from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -30,11 +29,24 @@ if project_root not in sys.path:
 
 from analytical_aI.config.index import DATA_PATH, TRAIN_RATIO
 from analytical_aI.data.loader import load_and_split_data
-from analytical_aI.data.preprocessor import CAT_COLS, ALL_CANDIDATE_COLS
+from analytical_aI.data.preprocessor import CAT_COLS, ALL_CANDIDATE_COLS, FEATURE_COLS
 
 optuna.logging.set_verbosity(optuna.logging.WARNING)
 
-# 全29候補特徴量
+# combo search で最適と判明済みの固定特徴量（常に含める）
+FIXED_FEATURES = FEATURE_COLS
+
+# 今回探索する新候補特徴量
+NEW_CANDIDATES = [
+    "trainer_win_rate_expanding",
+    "trainer_win_rate_expanding_relative",
+    "running_style_score",
+    "venue_code",
+    "prev_popularity",
+    "popularity_change",
+    "jockey_trainer_win_rate",
+]
+
 CANDIDATE_FEATURES = ALL_CANDIDATE_COLS
 
 
@@ -138,20 +150,24 @@ def evaluate_combo(train_df, unseen_df, features, n_seeds, inner_optuna):
 # Phase 1: Sequential Forward Selection（逐次前向き選択）
 # ---------------------------------------------------------------------------
 
-def sequential_forward_selection(train_df, unseen_df, available, n_seeds=5, inner_optuna=20):
+def sequential_forward_selection(train_df, unseen_df, available, n_seeds=5, inner_optuna=20, fixed=None):
     """
-    空集合から出発し、追加するとROIが最も高くなる特徴量を1つずつ追加する。
+    fixed を起点に、available から追加するとROIが最も高くなる特徴量を1つずつ追加する。
     前のラウンドより改善しなくなった時点で停止。
     """
-    selected = []
+    selected = list(fixed) if fixed else []
     remaining = list(available)
     best_roi = -np.inf
     round_num = 0
 
     print("\n" + "=" * 60)
     print("Phase 1: Sequential Forward Selection")
-    print(f"  候補特徴量: {len(remaining)}個  n_seeds={n_seeds}  inner_optuna={inner_optuna}")
+    print(f"  固定特徴量: {len(selected)}個  新候補: {len(remaining)}個  n_seeds={n_seeds}  inner_optuna={inner_optuna}")
     print("=" * 60)
+
+    if selected:
+        best_roi, _ = evaluate_combo(train_df, unseen_df, selected, n_seeds, inner_optuna)
+        print(f"  固定特徴量のベースライン ROI={best_roi:.2f}%")
 
     while remaining:
         round_num += 1
@@ -161,7 +177,6 @@ def sequential_forward_selection(train_df, unseen_df, available, n_seeds=5, inne
         for feat in remaining:
             candidate = selected + [feat]
             if len(candidate) < 3:
-                # 特徴量が少なすぎると学習不安定なためスキップ
                 continue
             mean_roi, _ = evaluate_combo(train_df, unseen_df, candidate, n_seeds, inner_optuna)
             if mean_roi > round_best_roi:
@@ -190,15 +205,18 @@ def sequential_forward_selection(train_df, unseen_df, available, n_seeds=5, inne
 # ---------------------------------------------------------------------------
 
 def run_optuna_search(train_df, unseen_df, available, warm_start_features,
-                      outer_trials=300, n_seeds=10, inner_optuna=30):
+                      outer_trials=300, n_seeds=10, inner_optuna=30, fixed=None):
     """
     Optuna TPE で特徴量の包含/除外を最適化。
+    fixed は常に含め、available（新候補）のみ探索する。
     warm_start_features を最初の試行としてキューに投入する。
     """
+    fixed = list(fixed) if fixed else []
     trial_results = []
 
     def objective(trial):
-        features = [f for f in available if trial.suggest_categorical(f'use_{f}', [True, False])]
+        new = [f for f in available if trial.suggest_categorical(f'use_{f}', [True, False])]
+        features = fixed + new
         if len(features) < 5:
             return 0.0
 
@@ -224,7 +242,7 @@ def run_optuna_search(train_df, unseen_df, available, warm_start_features,
     if warm_start_features:
         warm_params = {f'use_{f}': (f in warm_start_features) for f in available}
         study.enqueue_trial(warm_params)
-        print(f"  Warm start: Phase1特徴量セット({len(warm_start_features)}個)を先頭試行として投入")
+        print(f"  Warm start: Phase1特徴量セット（固定{len(fixed)}個 + 新候補{len(warm_start_features) - len(fixed)}個）を先頭試行として投入")
 
     study.optimize(objective, n_trials=outer_trials)
 
@@ -245,17 +263,21 @@ def main(
     print("データ読み込み中...")
     train_df, unseen_df = load_and_split_data(DATA_PATH, TRAIN_RATIO)
 
-    available = [f for f in CANDIDATE_FEATURES if f in train_df.columns]
-    print(f"\n候補特徴量: {len(available)}個")
-    print(f"  {available}")
+    fixed     = [f for f in FIXED_FEATURES   if f in train_df.columns]
+    new_cands = [f for f in NEW_CANDIDATES   if f in train_df.columns]
+    print(f"\n固定特徴量: {len(fixed)}個")
+    print(f"  {fixed}")
+    print(f"\n新候補特徴量: {len(new_cands)}個")
+    print(f"  {new_cands}")
     print(f"\nPhase1設定: n_seeds={phase1_seeds}, inner_optuna={phase1_inner}")
     print(f"Phase2設定: outer_trials={phase2_trials}, n_seeds={phase2_seeds}, inner_optuna={phase2_inner}")
 
     # --- Phase 1 ---
     phase1_features, phase1_roi = sequential_forward_selection(
-        train_df, unseen_df, available,
+        train_df, unseen_df, new_cands,
         n_seeds=phase1_seeds,
         inner_optuna=phase1_inner,
+        fixed=fixed,
     )
 
     # --- Phase 2 ---
@@ -263,11 +285,12 @@ def main(
     print("Phase 2: Optuna TPE（Bayesian最適化）")
     print("=" * 60)
     trial_results = run_optuna_search(
-        train_df, unseen_df, available,
+        train_df, unseen_df, new_cands,
         warm_start_features=phase1_features,
         outer_trials=phase2_trials,
         n_seeds=phase2_seeds,
         inner_optuna=phase2_inner,
+        fixed=fixed,
     )
 
     # --- 結果出力 ---

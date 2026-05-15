@@ -9,13 +9,15 @@ from analytical_aI.data.feature_engineering import (
     add_advanced_features,
     calculate_trainer_win_rate,
     calculate_running_style,
+    calculate_jockey_trainer_win_rate,
+    calculate_popularity_features,
 )
 
 
 # ---------------------------------------------------------------------------
 # カテゴリ変数カラム定義（LightGBMが category 型を直接扱うため One-Hot 不要）
 # ---------------------------------------------------------------------------
-CAT_COLS = ["sex", "track_type", "track_condition", "weather", "direction"]
+CAT_COLS = ["sex", "track_type", "track_condition", "weather", "direction", "venue_code"]
 
 # ---------------------------------------------------------------------------
 # 学習に使う特徴量（winOdds / popularity は除外 ― バックテスト時のみ使用）
@@ -60,10 +62,14 @@ ALL_CANDIDATE_COLS = [
     "jockey_win_rate_expanding_relative",
     # PCI (2)
     "past_pci", "past_rpci",
-    # 新候補 (3) ← combo search 対象
+    # 新候補 (7) ← combo search 対象
     "trainer_win_rate_expanding",
     "trainer_win_rate_expanding_relative",
     "running_style_score",
+    "venue_code",
+    "prev_popularity",
+    "popularity_change",
+    "jockey_trainer_win_rate",
 ]
 
 
@@ -129,6 +135,15 @@ def preprocess_data(raw_data: list[dict]) -> tuple[pd.DataFrame, list[int]]:
 
     # 脚質スコア（過去3走の平均コーナー通過順位 / 頭数）
     df["running_style_score"] = calculate_running_style(df)
+
+    # 騎手×調教師コンビ勝率（ベイズ平滑化・expanding）
+    df["jockey_trainer_win_rate"] = calculate_jockey_trainer_win_rate(df)
+
+    # 人気関連特徴量（前走人気・人気変化）
+    df = calculate_popularity_features(df)
+
+    # 会場コード（race_idの4-5文字目）
+    df["venue_code"] = df["race_id"].astype(str).str[4:6].astype("category")
 
     df["jockey_win_rate_relative"] = (
         df["jockey_win_rate"] - df.groupby("race_id")["jockey_win_rate"].transform("mean")
