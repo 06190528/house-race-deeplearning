@@ -14,6 +14,8 @@ from analytical_aI.data.feature_engineering import (
     calculate_prev_rank,
     calculate_horse_win_rate,
     calculate_jockey_venue_win_rate,
+    calculate_rank_trend,
+    calculate_pace_features,
 )
 
 
@@ -75,12 +77,18 @@ ALL_CANDIDATE_COLS = [
     "prev_popularity",
     "popularity_change",
     "jockey_trainer_win_rate",
-    # 新候補 (5) ← combo search 次回対象
+    # 新候補 (5) ← combo search 20260516 対象（不採用）
     "prev_rank",
     "horse_win_rate_expanding",
     "horse_win_rate_expanding_relative",
     "jockey_venue_win_rate",
     "jockey_venue_win_rate_relative",
+    # 新候補 (4) ← combo search 次回対象
+    "rank_trend_5",
+    "race_pace_zscore",
+    "horse_fast_pace_rank_ratio",
+    "horse_slow_pace_rank_ratio",
+    "horse_pace_sensitivity",
 ]
 
 
@@ -169,6 +177,12 @@ def preprocess_data(raw_data: list[dict]) -> tuple[pd.DataFrame, list[int]]:
         df["jockey_venue_win_rate"]
         - df.groupby("race_id")["jockey_venue_win_rate"].transform("mean")
     )
+
+    # 成績トレンド（過去5走の着順割合の線形回帰傾き）
+    df["rank_trend_5"] = calculate_rank_trend(df, window=5)
+
+    # ペース特徴量（race_first_3f ベース）
+    df = calculate_pace_features(df)
 
     # 会場コード（race_idの4-5文字目）
     df["venue_code"] = df["race_id"].astype(str).str[4:6].astype("category")

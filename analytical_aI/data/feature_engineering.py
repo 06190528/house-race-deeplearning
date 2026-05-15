@@ -2,6 +2,101 @@ import pandas as pd
 import numpy as np
 
 
+def calculate_rank_trend(df: pd.DataFrame, window: int = 5) -> pd.Series:
+    """
+    過去N走の着順割合（rank_ratio）の線形回帰傾きを返す。
+    マイナス = 改善中、プラス = 悪化中。
+    3走未満は NaN（後段で平均補完）。
+    """
+    if "horse_id" not in df.columns or "rank" not in df.columns:
+        return pd.Series(np.nan, index=df.index)
+
+    work = df[["horse_id", "race_id", "rank", "field_size"]].copy()
+    work["rank"] = pd.to_numeric(work["rank"], errors="coerce")
+    work["field_size"] = pd.to_numeric(work["field_size"], errors="coerce")
+    work["rank_ratio"] = work["rank"] / work["field_size"]
+    work_sorted = work.sort_values(["horse_id", "race_id"])
+
+    def slope_apply(v):
+        n = len(v)
+        if n < 3:
+            return np.nan
+        x = np.arange(n, dtype=float)
+        x -= x.mean()
+        y = v - v.mean()
+        denom = (x * x).sum()
+        return (x * y).sum() / denom if denom > 0 else np.nan
+
+    result = work_sorted.groupby("horse_id")["rank_ratio"].transform(
+        lambda x: x.shift(1).rolling(window=window, min_periods=3).apply(slope_apply, raw=True)
+    )
+    return result.reindex(work.index)
+
+
+def calculate_pace_features(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    ペース関連特徴量を追加する。
+
+    race_pace_zscore:
+        レース前半3F（race_first_3f / distance）を同距離帯で z-score 化。
+        高いほど前半が速い（差し馬に有利）。
+
+    horse_fast_pace_rank_ratio:
+        過去走のうち速いペース（z>0）レースでの expanding 平均着順割合。
+
+    horse_slow_pace_rank_ratio:
+        過去走のうち遅いペース（z≤0）レースでの expanding 平均着順割合。
+
+    horse_pace_sensitivity:
+        fast - slow（マイナス = 速いペースが得意）。
+    """
+    if "race_first_3f" not in df.columns or "distance" not in df.columns:
+        return df
+
+    work = df[["horse_id", "race_id", "rank", "field_size", "race_first_3f", "distance"]].copy()
+    for col in ["rank", "field_size", "race_first_3f", "distance"]:
+        work[col] = pd.to_numeric(work[col], errors="coerce")
+
+    work["rank_ratio"] = work["rank"] / work["field_size"]
+    work["pace_raw"] = work["race_first_3f"] / work["distance"]
+
+    # 距離帯（200m刻み）でz-score
+    work["dist_bucket"] = (work["distance"] // 200 * 200).astype("Int64")
+    bucket_stats = work.groupby("dist_bucket")["pace_raw"].agg(["mean", "std"])
+    work = work.join(bucket_stats, on="dist_bucket")
+    work["race_pace_zscore"] = np.where(
+        work["std"] > 0,
+        (work["pace_raw"] - work["mean"]) / work["std"],
+        0.0,
+    )
+    df["race_pace_zscore"] = work["race_pace_zscore"].reindex(df.index)
+
+    # 馬ごと・ペース区分ごとの expanding 平均着順（ベクトル化）
+    work_sorted = work[["horse_id", "race_id", "rank_ratio", "race_pace_zscore"]].sort_values(
+        ["horse_id", "race_id"]
+    )
+
+    def _pace_stats(group):
+        pz_prev = group["race_pace_zscore"].shift(1)
+        rr_prev = group["rank_ratio"].shift(1)
+        fast_rr = rr_prev.where(pz_prev > 0)
+        slow_rr = rr_prev.where(pz_prev <= 0)
+        fast_cnt = fast_rr.expanding().count()
+        slow_cnt = slow_rr.expanding().count()
+        fast_mean = fast_rr.expanding().mean().where(fast_cnt >= 3)
+        slow_mean = slow_rr.expanding().mean().where(slow_cnt >= 3)
+        return pd.DataFrame({"fast": fast_mean, "slow": slow_mean}, index=group.index)
+
+    pace_stats = work_sorted.groupby("horse_id", group_keys=False).apply(_pace_stats)
+    df["horse_fast_pace_rank_ratio"] = pace_stats["fast"].reindex(df.index)
+    df["horse_slow_pace_rank_ratio"] = pace_stats["slow"].reindex(df.index)
+    df["horse_pace_sensitivity"] = (
+        df["horse_fast_pace_rank_ratio"] - df["horse_slow_pace_rank_ratio"]
+    )
+
+    return df
+
+
 def calculate_jockey_win_rate(df: pd.DataFrame, window: int | None = None) -> pd.Series:
     """
     騎手の過去勝率を返す（当該レースは含まない）。
