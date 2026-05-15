@@ -293,6 +293,66 @@ def calculate_popularity_features(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+def calculate_prev_rank(df: pd.DataFrame) -> pd.Series:
+    """前走の着順（絶対値）を返す。初出走は NaN（後段で平均補完）。"""
+    if "horse_id" not in df.columns or "rank" not in df.columns:
+        return pd.Series(np.nan, index=df.index)
+
+    work = df[["horse_id", "race_id", "rank"]].copy()
+    work["rank"] = pd.to_numeric(work["rank"], errors="coerce")
+    work_sorted = work.sort_values(["horse_id", "race_id"])
+    prev = work_sorted.groupby("horse_id")["rank"].transform(lambda x: x.shift(1))
+    return prev.reindex(work.index)
+
+
+def calculate_horse_win_rate(df: pd.DataFrame) -> pd.Series:
+    """
+    馬の通算勝率（ベイズ平滑化・全期間expanding）を返す。
+    騎手勝率と同じ方式。C=3.0 で平滑化。
+    """
+    if "horse_id" not in df.columns or "rank" not in df.columns:
+        return pd.Series(0.0, index=df.index)
+
+    C = 3.0
+    work = df[["horse_id", "race_id", "rank"]].copy()
+    work["rank"] = pd.to_numeric(work["rank"], errors="coerce")
+    work["is_win"] = np.where(work["rank"].notna(), (work["rank"] == 1).astype(float), np.nan)
+    global_mean = work["is_win"].mean()
+
+    work_sorted = work.sort_values(["horse_id", "race_id"])
+    rides = work_sorted.groupby("horse_id").cumcount()
+    wins = work_sorted.groupby("horse_id")["is_win"].transform(
+        lambda x: x.shift(1).fillna(0).cumsum()
+    )
+    result = (wins + C * global_mean) / (rides + C)
+    return pd.Series(result.values, index=work_sorted.index).reindex(work.index)
+
+
+def calculate_jockey_venue_win_rate(df: pd.DataFrame) -> pd.Series:
+    """
+    騎手×競馬場別の過去勝率（ベイズ平滑化・全期間expanding）を返す。
+    競馬場コードは race_id の4-5文字目から取得。
+    """
+    jockey_col = next((c for c in ["jockey_id", "jockey"] if c in df.columns), None)
+    if jockey_col is None or "rank" not in df.columns:
+        return pd.Series(0.0, index=df.index)
+
+    C = 3.0
+    work = df[[jockey_col, "race_id", "rank"]].copy()
+    work["rank"] = pd.to_numeric(work["rank"], errors="coerce")
+    work["is_win"] = np.where(work["rank"].notna(), (work["rank"] == 1).astype(float), np.nan)
+    work["venue"] = work["race_id"].astype(str).str[4:6]
+    global_mean = work["is_win"].mean()
+
+    work_sorted = work.sort_values([jockey_col, "venue", "race_id"])
+    rides = work_sorted.groupby([jockey_col, "venue"]).cumcount()
+    wins = work_sorted.groupby([jockey_col, "venue"])["is_win"].transform(
+        lambda x: x.shift(1).fillna(0).cumsum()
+    )
+    result = (wins + C * global_mean) / (rides + C)
+    return pd.Series(result.values, index=work_sorted.index).reindex(work.index)
+
+
 def calculate_historical_pci(df: pd.DataFrame) -> pd.DataFrame:
     """馬の過去レースにおける自身のPCIと、レース全体PCI(RPCI)の近走平均を返す。"""
     work = df[["horse_id", "race_id", "time", "last_3f", "distance"]].copy()

@@ -36,15 +36,13 @@ optuna.logging.set_verbosity(optuna.logging.WARNING)
 # combo search で最適と判明済みの固定特徴量（常に含める）
 FIXED_FEATURES = FEATURE_COLS
 
-# 今回探索する新候補特徴量
+# 今回探索する新候補特徴量（20260515 combo search で不採用だったものは除外）
 NEW_CANDIDATES = [
-    "trainer_win_rate_expanding",
-    "trainer_win_rate_expanding_relative",
-    "running_style_score",
-    "venue_code",
-    "prev_popularity",
-    "popularity_change",
-    "jockey_trainer_win_rate",
+    "prev_rank",
+    "horse_win_rate_expanding",
+    "horse_win_rate_expanding_relative",
+    "jockey_venue_win_rate",
+    "jockey_venue_win_rate_relative",
 ]
 
 CANDIDATE_FEATURES = ALL_CANDIDATE_COLS

@@ -11,6 +11,9 @@ from analytical_aI.data.feature_engineering import (
     calculate_running_style,
     calculate_jockey_trainer_win_rate,
     calculate_popularity_features,
+    calculate_prev_rank,
+    calculate_horse_win_rate,
+    calculate_jockey_venue_win_rate,
 )
 
 
@@ -65,7 +68,7 @@ ALL_CANDIDATE_COLS = [
     "jockey_win_rate_expanding_relative",
     # PCI (2)
     "past_pci", "past_rpci",
-    # 新候補 (7) ← combo search 対象
+    # 新候補 (7) ← combo search 20260515 対象（venue_code/popularity_change は採用済み）
     "trainer_win_rate_expanding",
     "trainer_win_rate_expanding_relative",
     "running_style_score",
@@ -73,6 +76,12 @@ ALL_CANDIDATE_COLS = [
     "prev_popularity",
     "popularity_change",
     "jockey_trainer_win_rate",
+    # 新候補 (5) ← combo search 次回対象
+    "prev_rank",
+    "horse_win_rate_expanding",
+    "horse_win_rate_expanding_relative",
+    "jockey_venue_win_rate",
+    "jockey_venue_win_rate_relative",
 ]
 
 
@@ -144,6 +153,23 @@ def preprocess_data(raw_data: list[dict]) -> tuple[pd.DataFrame, list[int]]:
 
     # 人気関連特徴量（前走人気・人気変化）
     df = calculate_popularity_features(df)
+
+    # 前走着順（絶対値）
+    df["prev_rank"] = calculate_prev_rank(df)
+
+    # 馬の通算勝率（ベイズ平滑化・expanding）
+    df["horse_win_rate_expanding"] = calculate_horse_win_rate(df)
+    df["horse_win_rate_expanding_relative"] = (
+        df["horse_win_rate_expanding"]
+        - df.groupby("race_id")["horse_win_rate_expanding"].transform("mean")
+    )
+
+    # 騎手×競馬場別勝率（ベイズ平滑化・expanding）
+    df["jockey_venue_win_rate"] = calculate_jockey_venue_win_rate(df)
+    df["jockey_venue_win_rate_relative"] = (
+        df["jockey_venue_win_rate"]
+        - df.groupby("race_id")["jockey_venue_win_rate"].transform("mean")
+    )
 
     # 会場コード（race_idの4-5文字目）
     df["venue_code"] = df["race_id"].astype(str).str[4:6].astype("category")
