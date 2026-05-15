@@ -37,14 +37,12 @@ optuna.logging.set_verbosity(optuna.logging.WARNING)
 FIXED_FEATURES = FEATURE_COLS
 
 # 今回探索する新候補特徴量
+# rank_trend_5, horse_fast_pace_rank_ratio は採用済み（FEATURE_COLS固定）
 NEW_CANDIDATES = [
-    "trainer_win_rate_expanding",
-    "trainer_win_rate_expanding_relative",
-    "running_style_score",
-    "venue_code",
-    "prev_popularity",
-    "popularity_change",
-    "jockey_trainer_win_rate",
+    "race_pace_zscore",
+    "horse_slow_pace_rank_ratio",
+    "horse_pace_sensitivity",
+    "frame_number",
 ]
 
 CANDIDATE_FEATURES = ALL_CANDIDATE_COLS
