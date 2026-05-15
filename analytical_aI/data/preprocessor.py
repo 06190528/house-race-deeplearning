@@ -29,7 +29,7 @@ CAT_COLS = ["sex", "track_type", "track_condition", "weather", "direction", "ven
 # ※ train.py / evaluate.py はこのリストを使う
 # ---------------------------------------------------------------------------
 FEATURE_COLS = [
-    # combo search（20260515）で最適と判明した17特徴量
+    # combo search（20260515〜20260516）で最適と判明した19特徴量
     "age",
     "sex",                               # カテゴリ
     "horse_weight",
@@ -47,6 +47,8 @@ FEATURE_COLS = [
     "jockey_win_rate_expanding_relative",
     "popularity_change",
     "venue_code",
+    "rank_trend_5",                      # 今回追加: 成績トレンド（+1.79%）
+    "horse_fast_pace_rank_ratio",        # 今回追加: 速いペース時の着順（+1.31%）
 ]
 
 # ---------------------------------------------------------------------------
