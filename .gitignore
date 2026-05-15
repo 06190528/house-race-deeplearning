@@ -23,3 +23,6 @@ untouched_data/
 # Python Cache
 data/__pycache__/
 *.pyc
+
+# Memos (local research notes)
+memos/
