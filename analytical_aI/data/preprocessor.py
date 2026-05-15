@@ -18,6 +18,7 @@ from analytical_aI.data.feature_engineering import (
     calculate_pace_features,
     calculate_avg_time_gap,
     calculate_last3f_pace_features,
+    calculate_horse_venue_win_rate,
 )
 
 
@@ -93,11 +94,13 @@ ALL_CANDIDATE_COLS = [
     "horse_fast_pace_rank_ratio",
     "horse_slow_pace_rank_ratio",
     "horse_pace_sensitivity",
-    # 新候補 (5) ← combo search 次次回対象（タイム差・後半ペース）
+    # 新候補 (6) ← combo search 次次回対象（タイム差・後半ペース・馬場所別勝率）
     "avg_time_gap_normalized",
     "race_last3f_zscore",
     "horse_fast_close_rank_ratio",
     "horse_slow_close_rank_ratio",
+    "horse_venue_win_rate",
+    "horse_venue_win_rate_relative",
     "frame_number",
 ]
 
@@ -199,6 +202,13 @@ def preprocess_data(raw_data: list[dict]) -> tuple[pd.DataFrame, list[int]]:
 
     # 後半ペース特徴量（race_last_3f ベース）
     df = calculate_last3f_pace_features(df)
+
+    # 馬×競馬場別勝率（ベイズ平滑化・expanding）
+    df["horse_venue_win_rate"] = calculate_horse_venue_win_rate(df)
+    df["horse_venue_win_rate_relative"] = (
+        df["horse_venue_win_rate"]
+        - df.groupby("race_id")["horse_venue_win_rate"].transform("mean")
+    )
 
     # 会場コード（race_idの4-5文字目）
     df["venue_code"] = df["race_id"].astype(str).str[4:6].astype("category")

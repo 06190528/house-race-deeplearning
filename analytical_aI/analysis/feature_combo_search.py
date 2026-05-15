@@ -44,6 +44,8 @@ NEW_CANDIDATES = [
     "race_last3f_zscore",           # 後半3Fペース z-score
     "horse_fast_close_rank_ratio",  # 後半速いレースでの着順
     "horse_slow_close_rank_ratio",  # 後半遅いレースでの着順
+    "horse_venue_win_rate",         # 馬×競馬場別勝率（venue_codeの馬バージョン）
+    "horse_venue_win_rate_relative",  # 同・レース内相対化
 ]
 
 CANDIDATE_FEATURES = ALL_CANDIDATE_COLS

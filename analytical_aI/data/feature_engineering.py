@@ -505,6 +505,31 @@ def calculate_horse_win_rate(df: pd.DataFrame) -> pd.Series:
     return pd.Series(result.values, index=work_sorted.index).reindex(work.index)
 
 
+def calculate_horse_venue_win_rate(df: pd.DataFrame) -> pd.Series:
+    """
+    馬×競馬場別の過去勝率（ベイズ平滑化・全期間expanding）を返す。
+    horse_track_win_rate（芝/ダ別）よりも細かい会場別実績を捉える。
+    C=3.0 でスパース対策（1-2走しかない馬×会場組合せを平滑化）。
+    """
+    if "horse_id" not in df.columns or "rank" not in df.columns:
+        return pd.Series(0.0, index=df.index)
+
+    C = 3.0
+    work = df[["horse_id", "race_id", "rank"]].copy()
+    work["rank"] = pd.to_numeric(work["rank"], errors="coerce")
+    work["is_win"] = np.where(work["rank"].notna(), (work["rank"] == 1).astype(float), np.nan)
+    work["venue"] = work["race_id"].astype(str).str[4:6]
+    global_mean = work["is_win"].mean()
+
+    work_sorted = work.sort_values(["horse_id", "venue", "race_id"])
+    rides = work_sorted.groupby(["horse_id", "venue"]).cumcount()
+    wins = work_sorted.groupby(["horse_id", "venue"])["is_win"].transform(
+        lambda x: x.shift(1).fillna(0).cumsum()
+    )
+    result = (wins + C * global_mean) / (rides + C)
+    return pd.Series(result.values, index=work_sorted.index).reindex(work.index)
+
+
 def calculate_jockey_venue_win_rate(df: pd.DataFrame) -> pd.Series:
     """
     騎手×競馬場別の過去勝率（ベイズ平滑化・全期間expanding）を返す。
