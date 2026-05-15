@@ -1,5 +1,4 @@
 import pandas as pd
-import numpy as np
 
 from analytical_aI.data.feature_engineering import (
     calculate_jockey_win_rate,
@@ -8,6 +7,8 @@ from analytical_aI.data.feature_engineering import (
     calculate_jockey_track_win_rate,
     calculate_prev_time_diff,
     add_advanced_features,
+    calculate_trainer_win_rate,
+    calculate_running_style,
 )
 
 
@@ -59,6 +60,10 @@ ALL_CANDIDATE_COLS = [
     "jockey_win_rate_expanding_relative",
     # PCI (2)
     "past_pci", "past_rpci",
+    # 新候補 (3) ← combo search 対象
+    "trainer_win_rate_expanding",
+    "trainer_win_rate_expanding_relative",
+    "running_style_score",
 ]
 
 
@@ -114,6 +119,16 @@ def preprocess_data(raw_data: list[dict]) -> tuple[pd.DataFrame, list[int]]:
 
     # Tier1/2/3 高度特徴量 + prev_rank_ratio(NaN版)
     df = add_advanced_features(df)
+
+    # 調教師勝率（ベイズ平滑化・expanding）
+    df["trainer_win_rate_expanding"] = calculate_trainer_win_rate(df)
+    df["trainer_win_rate_expanding_relative"] = (
+        df["trainer_win_rate_expanding"]
+        - df.groupby("race_id")["trainer_win_rate_expanding"].transform("mean")
+    )
+
+    # 脚質スコア（過去3走の平均コーナー通過順位 / 頭数）
+    df["running_style_score"] = calculate_running_style(df)
 
     df["jockey_win_rate_relative"] = (
         df["jockey_win_rate"] - df.groupby("race_id")["jockey_win_rate"].transform("mean")

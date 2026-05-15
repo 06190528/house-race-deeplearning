@@ -201,6 +201,55 @@ def add_advanced_features(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+def calculate_trainer_win_rate(df: pd.DataFrame) -> pd.Series:
+    """
+    調教師の過去勝率（ベイズ平滑化・全期間expanding）を返す。
+    jockey_win_rate_expanding と同じ方式。C=3.0 で平滑化。
+    """
+    if "trainer_id" not in df.columns:
+        return pd.Series(0.0, index=df.index)
+
+    C = 3.0
+    work = df[["trainer_id", "race_id", "rank"]].copy()
+    work["rank"] = pd.to_numeric(work["rank"], errors="coerce")
+    work["is_win"] = np.where(work["rank"].notna(), (work["rank"] == 1).astype(float), np.nan)
+    global_mean = work["is_win"].mean()
+
+    work_sorted = work.sort_values(["trainer_id", "race_id"])
+    rides = work_sorted.groupby("trainer_id").cumcount()
+    wins = work_sorted.groupby("trainer_id")["is_win"].transform(
+        lambda x: x.shift(1).fillna(0).cumsum()
+    )
+    result = (wins + C * global_mean) / (rides + C)
+    return pd.Series(result.values, index=work_sorted.index).reindex(work.index)
+
+
+def calculate_running_style(df: pd.DataFrame) -> pd.Series:
+    """
+    脚質スコアを返す（過去3走の平均コーナー通過順位 / 出走頭数）。
+    0に近いほど逃げ・先行、1に近いほど差し・追い込み。
+    corner_passing は list[int]（例: [3, 2, 1]）を想定。
+    """
+    if "corner_passing" not in df.columns or "field_size" not in df.columns:
+        return pd.Series(np.nan, index=df.index)
+
+    def avg_corner(cp):
+        if isinstance(cp, list) and len(cp) > 0:
+            return np.mean(cp)
+        return np.nan
+
+    work = df[["horse_id", "race_id", "corner_passing", "field_size"]].copy()
+    work["field_size"] = pd.to_numeric(work["field_size"], errors="coerce")
+    work["avg_pos"] = work["corner_passing"].apply(avg_corner)
+    work["style_raw"] = work["avg_pos"] / work["field_size"]
+
+    work_sorted = work.sort_values(["horse_id", "race_id"])
+    result = work_sorted.groupby("horse_id")["style_raw"].transform(
+        lambda x: x.shift(1).rolling(window=3, min_periods=1).mean()
+    )
+    return result.reindex(work.index)
+
+
 def calculate_historical_pci(df: pd.DataFrame) -> pd.DataFrame:
     """馬の過去レースにおける自身のPCIと、レース全体PCI(RPCI)の近走平均を返す。"""
     work = df[["horse_id", "race_id", "time", "last_3f", "distance"]].copy()
