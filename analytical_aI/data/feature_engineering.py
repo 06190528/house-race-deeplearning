@@ -2,6 +2,88 @@ import pandas as pd
 import numpy as np
 
 
+def calculate_avg_time_gap(df: pd.DataFrame) -> pd.Series:
+    """
+    過去レースでの勝ち馬とのタイム差の展開平均（距離正規化）を返す。
+    time_gap_pct = (horse_time - winner_time) / winner_time * 100
+    これを expanding mean で集計（shift(1)でリーク防止）。
+    prev_time_diff（直前1走のみ）より安定した品質指標。
+    """
+    if "time" not in df.columns or "horse_id" not in df.columns:
+        return pd.Series(np.nan, index=df.index)
+
+    work = df[["horse_id", "race_id", "time", "label"]].copy()
+    work["time"] = pd.to_numeric(work["time"], errors="coerce")
+
+    winner_time = work[work["label"] == 3].groupby("race_id")["time"].first()
+    work["winner_time"] = work["race_id"].map(winner_time)
+    work["time_gap_pct"] = ((work["time"] - work["winner_time"]) / work["winner_time"] * 100).clip(lower=0, upper=10)
+
+    work_sorted = work.sort_values(["horse_id", "race_id"])
+    result = work_sorted.groupby("horse_id")["time_gap_pct"].transform(
+        lambda x: x.shift(1).expanding().mean()
+    )
+    return result.reindex(work.index)
+
+
+def calculate_last3f_pace_features(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    レース後半ペース（race_last_3f）に基づく特徴量を追加する。
+
+    race_last3f_zscore:
+        レース後半3F（race_last_3f / distance）を同距離帯でz-score化。
+        低いほど後半が速い（差し馬・追い込み馬に有利な展開）。
+
+    horse_fast_close_rank_ratio:
+        過去走のうち後半が速い（z<0）レースでの expanding 平均着順割合。
+        差し馬・追い込み馬を検出。
+
+    horse_slow_close_rank_ratio:
+        過去走のうち後半が遅い（z>=0）レースでの expanding 平均着順割合。
+        逃げ馬・先行馬を検出。
+    """
+    if "race_last_3f" not in df.columns or "distance" not in df.columns:
+        return df
+
+    work = df[["horse_id", "race_id", "rank", "field_size", "race_last_3f", "distance"]].copy()
+    for col in ["rank", "field_size", "race_last_3f", "distance"]:
+        work[col] = pd.to_numeric(work[col], errors="coerce")
+
+    work["rank_ratio"] = work["rank"] / work["field_size"]
+    work["close_raw"] = work["race_last_3f"] / work["distance"]
+
+    work["dist_bucket"] = (work["distance"] // 200 * 200).astype("Int64")
+    bucket_stats = work.groupby("dist_bucket")["close_raw"].agg(["mean", "std"])
+    work = work.join(bucket_stats, on="dist_bucket")
+    work["race_last3f_zscore"] = np.where(
+        work["std"] > 0,
+        (work["close_raw"] - work["mean"]) / work["std"],
+        0.0,
+    )
+    df["race_last3f_zscore"] = work["race_last3f_zscore"].reindex(df.index)
+
+    work_sorted = work[["horse_id", "race_id", "rank_ratio", "race_last3f_zscore"]].sort_values(
+        ["horse_id", "race_id"]
+    )
+
+    def _close_stats(group):
+        pz_prev = group["race_last3f_zscore"].shift(1)
+        rr_prev = group["rank_ratio"].shift(1)
+        fast_rr = rr_prev.where(pz_prev < 0)   # 後半速い（差し有利）
+        slow_rr = rr_prev.where(pz_prev >= 0)  # 後半遅い（先行有利）
+        fast_cnt = fast_rr.expanding().count()
+        slow_cnt = slow_rr.expanding().count()
+        fast_mean = fast_rr.expanding().mean().where(fast_cnt >= 3)
+        slow_mean = slow_rr.expanding().mean().where(slow_cnt >= 3)
+        return pd.DataFrame({"fast_close": fast_mean, "slow_close": slow_mean}, index=group.index)
+
+    close_stats = work_sorted.groupby("horse_id", group_keys=False).apply(_close_stats)
+    df["horse_fast_close_rank_ratio"] = close_stats["fast_close"].reindex(df.index)
+    df["horse_slow_close_rank_ratio"] = close_stats["slow_close"].reindex(df.index)
+
+    return df
+
+
 def calculate_rank_trend(df: pd.DataFrame, window: int = 5) -> pd.Series:
     """
     過去N走の着順割合（rank_ratio）の線形回帰傾きを返す。

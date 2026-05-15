@@ -43,6 +43,7 @@ def load_and_process_race_data(data_path: str) -> list[dict]:
                     record["track_condition"] = race_info.get("track_condition")
                     pace = race_info.get("pace") or {}
                     record["race_first_3f"] = pace.get("first_3f")
+                    record["race_last_3f"] = pace.get("last_3f")
                     all_horse_data.append(record)
 
             # --- 旧フォーマット: [horse, horse, ...] の配列 ---
