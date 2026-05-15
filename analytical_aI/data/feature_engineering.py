@@ -104,6 +104,195 @@ def calculate_jockey_track_win_rate(df: pd.DataFrame) -> pd.Series:
     return pd.Series(result, index=work_sorted.index).reindex(work.index)
 
 
+def add_advanced_features(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    Tier1/2/3 高度特徴量を追加する。
+    - shift(1) によりデータリーク防止。
+    - Tier2 はベイズ平滑化（C=3.0）でノイズ除去。
+    - Tier3 はレース内相対化（自身の値 - レース内平均）。
+    - prev_rank_ratio は NaN版（初出走は欠損、後段で平均補完）。
+    """
+    df = df.copy()
+    C = 3.0
+
+    for col in ["rank", "field_size", "weight_carried", "horse_weight", "prize"]:
+        if col in df.columns:
+            df[col] = pd.to_numeric(df[col], errors="coerce")
+
+    dist_col = next((c for c in ["course_len", "distance"] if c in df.columns), None)
+    if dist_col:
+        df[dist_col] = pd.to_numeric(df[dist_col], errors="coerce")
+
+    if "date" in df.columns:
+        df["date"] = pd.to_datetime(df["date"], errors="coerce")
+
+    if "rank" in df.columns:
+        df["__is_win"] = np.where(df["rank"].notna(), (df["rank"] == 1).astype(float), np.nan)
+        global_mean = df["__is_win"].mean()
+    else:
+        global_mean = 0.05
+
+    # --- Tier 1 ---
+    if "date" in df.columns and "horse_id" in df.columns:
+        work = df[["horse_id", "race_id", "date"]].sort_values(["horse_id", "race_id"])
+        prev_date = work.groupby("horse_id")["date"].transform(lambda x: x.shift(1))
+        df["days_since_last_race"] = (work["date"] - prev_date).dt.days.astype(float).reindex(df.index)
+
+    if dist_col and "horse_id" in df.columns:
+        work = df[["horse_id", "race_id", dist_col]].sort_values(["horse_id", "race_id"])
+        prev_dist = work.groupby("horse_id")[dist_col].transform(lambda x: x.shift(1))
+        df["distance_diff"] = (work[dist_col] - prev_dist).reindex(df.index)
+
+    if "weight_carried" in df.columns and "horse_weight" in df.columns:
+        df["weight_carried_ratio"] = df["weight_carried"] / df["horse_weight"]
+
+    if all(c in df.columns for c in ["rank", "field_size", "horse_id"]):
+        work = df[["horse_id", "race_id", "rank", "field_size"]].sort_values(["horse_id", "race_id"]).copy()
+        work["__rank_ratio"] = work["rank"] / work["field_size"]
+        df["prev_rank_ratio"] = (
+            work.groupby("horse_id")["__rank_ratio"]
+            .transform(lambda x: x.shift(1))
+            .reindex(df.index)
+        )
+
+    # --- Tier 2 ---
+    jockey_col = next((c for c in ["jockey_id", "jockey"] if c in df.columns), None)
+
+    if jockey_col and "__is_win" in df.columns:
+        work = df[[jockey_col, "race_id", "__is_win"]].sort_values([jockey_col, "race_id"])
+        rides = work.groupby(jockey_col).cumcount()
+        wins = work.groupby(jockey_col)["__is_win"].transform(
+            lambda x: x.shift(1).fillna(0).cumsum()
+        )
+        df["jockey_win_rate_expanding"] = (
+            ((wins + C * global_mean) / (rides + C)).reindex(df.index)
+        )
+
+    if all(c in df.columns for c in ["horse_id", "track_type"]) and "__is_win" in df.columns:
+        work = df[["horse_id", "track_type", "race_id", "__is_win"]].sort_values(
+            ["horse_id", "track_type", "race_id"]
+        )
+        rides = work.groupby(["horse_id", "track_type"]).cumcount()
+        wins = work.groupby(["horse_id", "track_type"])["__is_win"].transform(
+            lambda x: x.shift(1).fillna(0).cumsum()
+        )
+        df["horse_track_win_rate"] = (
+            ((wins + C * global_mean) / (rides + C)).reindex(df.index)
+        )
+
+    if "prize" in df.columns and "horse_id" in df.columns:
+        work = df[["horse_id", "race_id", "prize"]].sort_values(["horse_id", "race_id"])
+        df["prev_prize_median_5"] = (
+            work.groupby("horse_id")["prize"]
+            .transform(lambda x: x.shift(1).rolling(window=5, min_periods=1).median())
+            .reindex(df.index)
+        )
+
+    # --- Tier 3 ---
+    for src_col, new_col in [
+        ("weight_carried_ratio", "weight_carried_ratio_relative"),
+        ("days_since_last_race", "days_since_last_race_relative"),
+        ("jockey_win_rate_expanding", "jockey_win_rate_expanding_relative"),
+    ]:
+        if src_col in df.columns and "race_id" in df.columns:
+            df[new_col] = df[src_col] - df.groupby("race_id")[src_col].transform("mean")
+
+    df.drop(columns=["__is_win"], errors="ignore", inplace=True)
+    return df
+
+
+def calculate_trainer_win_rate(df: pd.DataFrame) -> pd.Series:
+    """
+    調教師の過去勝率（ベイズ平滑化・全期間expanding）を返す。
+    jockey_win_rate_expanding と同じ方式。C=3.0 で平滑化。
+    """
+    if "trainer_id" not in df.columns:
+        return pd.Series(0.0, index=df.index)
+
+    C = 3.0
+    work = df[["trainer_id", "race_id", "rank"]].copy()
+    work["rank"] = pd.to_numeric(work["rank"], errors="coerce")
+    work["is_win"] = np.where(work["rank"].notna(), (work["rank"] == 1).astype(float), np.nan)
+    global_mean = work["is_win"].mean()
+
+    work_sorted = work.sort_values(["trainer_id", "race_id"])
+    rides = work_sorted.groupby("trainer_id").cumcount()
+    wins = work_sorted.groupby("trainer_id")["is_win"].transform(
+        lambda x: x.shift(1).fillna(0).cumsum()
+    )
+    result = (wins + C * global_mean) / (rides + C)
+    return pd.Series(result.values, index=work_sorted.index).reindex(work.index)
+
+
+def calculate_running_style(df: pd.DataFrame) -> pd.Series:
+    """
+    脚質スコアを返す（過去3走の平均コーナー通過順位 / 出走頭数）。
+    0に近いほど逃げ・先行、1に近いほど差し・追い込み。
+    corner_passing は list[int]（例: [3, 2, 1]）を想定。
+    """
+    if "corner_passing" not in df.columns or "field_size" not in df.columns:
+        return pd.Series(np.nan, index=df.index)
+
+    def avg_corner(cp):
+        if isinstance(cp, list) and len(cp) > 0:
+            return np.mean(cp)
+        return np.nan
+
+    work = df[["horse_id", "race_id", "corner_passing", "field_size"]].copy()
+    work["field_size"] = pd.to_numeric(work["field_size"], errors="coerce")
+    work["avg_pos"] = work["corner_passing"].apply(avg_corner)
+    work["style_raw"] = work["avg_pos"] / work["field_size"]
+
+    work_sorted = work.sort_values(["horse_id", "race_id"])
+    result = work_sorted.groupby("horse_id")["style_raw"].transform(
+        lambda x: x.shift(1).rolling(window=3, min_periods=1).mean()
+    )
+    return result.reindex(work.index)
+
+
+def calculate_jockey_trainer_win_rate(df: pd.DataFrame) -> pd.Series:
+    """
+    騎手×調教師コンビの過去勝率（ベイズ平滑化・全期間expanding）を返す。
+    コンビ実績が少ない場合はグローバル平均に引き寄せる（C=3.0）。
+    """
+    jockey_col = next((c for c in ["jockey_id", "jockey"] if c in df.columns), None)
+    if jockey_col is None or "trainer_id" not in df.columns:
+        return pd.Series(0.0, index=df.index)
+
+    C = 3.0
+    work = df[[jockey_col, "trainer_id", "race_id", "rank"]].copy()
+    work["rank"] = pd.to_numeric(work["rank"], errors="coerce")
+    work["is_win"] = np.where(work["rank"].notna(), (work["rank"] == 1).astype(float), np.nan)
+    global_mean = work["is_win"].mean()
+
+    work_sorted = work.sort_values([jockey_col, "trainer_id", "race_id"])
+    rides = work_sorted.groupby([jockey_col, "trainer_id"]).cumcount()
+    wins = work_sorted.groupby([jockey_col, "trainer_id"])["is_win"].transform(
+        lambda x: x.shift(1).fillna(0).cumsum()
+    )
+    result = (wins + C * global_mean) / (rides + C)
+    return pd.Series(result.values, index=work_sorted.index).reindex(work.index)
+
+
+def calculate_popularity_features(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    人気順位に関する特徴量を追加する。
+    - prev_popularity: 前走の人気順位
+    - popularity_change: 今回人気 - 前走人気（マイナス = 評価上昇）
+    """
+    if "horse_id" not in df.columns or "popularity" not in df.columns:
+        return df
+
+    work = df[["horse_id", "race_id", "popularity"]].copy()
+    work["popularity"] = pd.to_numeric(work["popularity"], errors="coerce")
+    work_sorted = work.sort_values(["horse_id", "race_id"])
+
+    prev_pop = work_sorted.groupby("horse_id")["popularity"].transform(lambda x: x.shift(1))
+    df["prev_popularity"] = prev_pop.reindex(work.index)
+    df["popularity_change"] = df["popularity"] - df["prev_popularity"]
+    return df
+
+
 def calculate_historical_pci(df: pd.DataFrame) -> pd.DataFrame:
     """馬の過去レースにおける自身のPCIと、レース全体PCI(RPCI)の近走平均を返す。"""
     work = df[["horse_id", "race_id", "time", "last_3f", "distance"]].copy()
