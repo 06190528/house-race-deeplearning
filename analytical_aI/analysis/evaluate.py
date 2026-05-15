@@ -69,7 +69,7 @@ def run_trial(trial_idx, train_df, unseen_df, available_features, seed):
     model.fit(
         X_train, y_train, group=group_train,
         eval_set=[(X_val, y_val)], eval_group=[group_val], eval_at=[3, 5],
-        categorical_feature=CAT_COLS,
+        categorical_feature=[f for f in CAT_COLS if f in available_features] or 'auto',
         callbacks=[early_stopping(stopping_rounds=50), log_evaluation(period=-1)],
     )
 
