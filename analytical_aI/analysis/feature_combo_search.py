@@ -41,9 +41,10 @@ FIXED_FEATURES = FEATURE_COLS
 #   avg_time_gap_normalized, race_last3f_zscore, horse_fast_close_rank_ratio, horse_slow_close_rank_ratio
 #   horse_venue_win_rate, horse_venue_win_rate_relative（combo_remaining で Round1 改善なし）
 NEW_CANDIDATES = [
-    "popularity_rank_diff",    # 人気 vs 実着順の乖離（expanding平均）
-    "horse_number_ratio",      # 相対馬番（horse_number / field_size）
-    "horse_weight_relative",   # レース内馬体重偏差
+    # combo search（20260516）で非採用（Phase1 Round1 改善なし: 85.70% <= 88.58%）
+    # "popularity_rank_diff",   # 人気 vs 実着順の乖離（expanding平均）
+    # "horse_number_ratio",     # 相対馬番（horse_number / field_size）
+    # "horse_weight_relative",  # レース内馬体重偏差
 ]
 
 CANDIDATE_FEATURES = ALL_CANDIDATE_COLS

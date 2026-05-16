@@ -19,7 +19,7 @@ from analytical_aI.data.feature_engineering import (
     calculate_avg_time_gap,
     calculate_last3f_pace_features,
     calculate_horse_venue_win_rate,
-    calculate_popularity_rank_diff,
+    # calculate_popularity_rank_diff,  # combo search 非採用（20260516）
 )
 
 
@@ -103,10 +103,10 @@ ALL_CANDIDATE_COLS = [
     "horse_venue_win_rate",
     "horse_venue_win_rate_relative",
     "frame_number",
-    # 新候補 (3) ← combo search 次回対象
-    "popularity_rank_diff",       # 人気 vs 実着順の乖離（expanding平均）
-    "horse_number_ratio",         # 相対馬番（horse_number / field_size）
-    "horse_weight_relative",      # レース内馬体重偏差
+    # 以下は combo search（20260516）で非採用（Phase1 Round1 改善なし: 85.70% <= 88.58%）
+    # "popularity_rank_diff",   # 人気 vs 実着順の乖離（expanding平均）
+    # "horse_number_ratio",     # 相対馬番（horse_number / field_size）
+    # "horse_weight_relative",  # レース内馬体重偏差
 ]
 
 
@@ -215,14 +215,12 @@ def preprocess_data(raw_data: list[dict]) -> tuple[pd.DataFrame, list[int]]:
         - df.groupby("race_id")["horse_venue_win_rate"].transform("mean")
     )
 
-    # 人気 vs 実着順の乖離（expanding平均）
-    df["popularity_rank_diff"] = calculate_popularity_rank_diff(df)
-
-    # 相対馬番・レース内馬体重偏差（シンプルな一行特徴量）
-    df["horse_number_ratio"] = df["horse_number"] / df["field_size"]
-    df["horse_weight_relative"] = (
-        df["horse_weight"] - df.groupby("race_id")["horse_weight"].transform("mean")
-    )
+    # 以下は combo search（20260516）で非採用のため無効化
+    # df["popularity_rank_diff"] = calculate_popularity_rank_diff(df)
+    # df["horse_number_ratio"] = df["horse_number"] / df["field_size"]
+    # df["horse_weight_relative"] = (
+    #     df["horse_weight"] - df.groupby("race_id")["horse_weight"].transform("mean")
+    # )
 
     # 会場コード（race_idの4-5文字目）
     df["venue_code"] = df["race_id"].astype(str).str[4:6].astype("category")
