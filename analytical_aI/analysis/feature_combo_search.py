@@ -166,29 +166,32 @@ def evaluate_combo(train_df, unseen_df, features, n_seeds, inner_optuna):
 # ---------------------------------------------------------------------------
 
 def sequential_forward_selection(train_df, unseen_df, available, n_seeds=5, inner_optuna=50, fixed=None,
-                                  reject_ratio=0.02):
+                                  reject_k=1.0):
     """
     fixed を起点に、available から追加するとROIが最も高くなる特徴量を1つずつ追加する。
 
-    打ち切り条件（相対閾値）:
-        ラウンドベストが best_roi * (1 - reject_ratio) を下回った場合のみ終了。
-        絶対値ではなくベースラインROIに比例するため、ROIが高くなるほど許容幅も広がる。
-        例: ROI=96%, reject_ratio=0.02 → 94.08%未満で打ち切り。
+    打ち切り条件（std ベース）:
+        ラウンドベストが best_roi - reject_k × best_std を下回った場合のみ終了。
+        評価のノイズ（std）に基づく動的閾値なので、
+        ・stdが大きい（評価が不安定）→ 閾値が自動的に緩くなる
+        ・stdが小さい（評価が安定）→ 閾値が自動的に締まる
+        例: ROI=96%, std=3%, k=1.0 → 93%未満で打ち切り。
     """
     selected = list(fixed) if fixed else []
     remaining = list(available)
     best_roi = -np.inf
+    best_std = 0.0
     round_num = 0
 
     print("\n" + "=" * 60)
     print("Phase 1: Sequential Forward Selection")
     print(f"  固定特徴量: {len(selected)}個  新候補: {len(remaining)}個  n_seeds={n_seeds}  inner_optuna={inner_optuna}")
-    print(f"  打ち切り条件: best_roi × {1 - reject_ratio:.2f}（{reject_ratio*100:.0f}%相対劣化）を下回った時のみ終了")
+    print(f"  打ち切り条件: best_roi - {reject_k} × std を下回った時のみ終了（動的閾値）")
     print("=" * 60)
 
     if selected:
-        best_roi, _ = evaluate_combo(train_df, unseen_df, selected, n_seeds, inner_optuna)
-        print(f"  固定特徴量のベースライン ROI={best_roi:.2f}%")
+        best_roi, best_std = evaluate_combo(train_df, unseen_df, selected, n_seeds, inner_optuna)
+        print(f"  固定特徴量のベースライン ROI={best_roi:.2f}% ± {best_std:.2f}%")
 
     while remaining:
         round_num += 1
@@ -197,26 +200,26 @@ def sequential_forward_selection(train_df, unseen_df, available, n_seeds=5, inne
         def _eval_candidate(feat):
             candidate = selected + [feat]
             if len(candidate) < 3:
-                return feat, -np.inf
-            mean_roi, _ = evaluate_combo(train_df, unseen_df, candidate, n_seeds, inner_optuna)
-            return feat, mean_roi
+                return feat, -np.inf, 0.0
+            mean_roi, std_roi = evaluate_combo(train_df, unseen_df, candidate, n_seeds, inner_optuna)
+            return feat, mean_roi, std_roi
 
         with ThreadPoolExecutor(max_workers=len(remaining)) as executor:
             futures = [executor.submit(_eval_candidate, feat) for feat in remaining]
             round_results = [f.result() for f in as_completed(futures)]
 
-        round_best_feat, round_best_roi = max(round_results, key=lambda x: x[1])
+        round_best_feat, round_best_roi, round_best_std = max(round_results, key=lambda x: x[1])
 
-        reject_threshold = best_roi * (1 - reject_ratio) if best_roi > 0 else best_roi - 2.0
+        reject_threshold = best_roi - reject_k * best_std
         if round_best_roi < reject_threshold:
-            print(f"  Round {round_num}: 明確な劣化（{round_best_roi:.2f}% < {reject_threshold:.2f}%）→ 終了")
+            print(f"  Round {round_num}: 明確な劣化（{round_best_roi:.2f}% < {best_roi:.2f}% - {reject_k}×{best_std:.2f}% = {reject_threshold:.2f}%）→ 終了")
             break
 
         selected.append(round_best_feat)
         remaining.remove(round_best_feat)
         if round_best_roi > best_roi:
-            best_roi = round_best_roi
-        print(f"  Round {round_num:>2}: +{round_best_feat:<40} ROI={round_best_roi:.2f}%  計{len(selected)}特徴量")
+            best_roi, best_std = round_best_roi, round_best_std
+        print(f"  Round {round_num:>2}: +{round_best_feat:<40} ROI={round_best_roi:.2f}% ± {round_best_std:.2f}%  計{len(selected)}特徴量")
 
     print(f"\nPhase 1 完了: ROI={best_roi:.2f}%  特徴量数={len(selected)}")
     print(f"  選択特徴量: {selected}")
@@ -322,7 +325,7 @@ def main(
     phase2_seeds=10,
     phase2_inner=80,
     phase2_jobs=2,
-    reject_ratio=0.02,
+    reject_k=1.0,
 ):
     print("データ読み込み中...")
     train_df, unseen_df = load_and_split_data(DATA_PATH, TRAIN_RATIO)
@@ -343,7 +346,7 @@ def main(
         n_seeds=phase1_seeds,
         inner_optuna=phase1_inner,
         fixed=fixed,
-        reject_ratio=reject_ratio,
+        reject_k=reject_k,
     )
 
     # --- Phase 2 ---
@@ -394,7 +397,7 @@ if __name__ == "__main__":
     parser.add_argument("--phase2-seeds",  type=int, default=10,  help="Phase2のシード数")
     parser.add_argument("--phase2-inner",  type=int, default=80,  help="Phase2の内部Optuna試行数")
     parser.add_argument("--phase2-jobs",   type=int, default=2,   help="Phase2のOptuna並列試行数")
-    parser.add_argument("--reject-ratio",  type=float, default=0.02, help="Phase1打ち切り閾値（ベースラインROIへの相対比率）")
+    parser.add_argument("--reject-k",      type=float, default=1.0,  help="Phase1打ち切り閾値（ベースラインstdの倍率: best_roi - k×std 未満で打ち切り）")
     args = parser.parse_args()
     main(
         phase1_seeds=args.phase1_seeds,
@@ -403,5 +406,5 @@ if __name__ == "__main__":
         phase2_seeds=args.phase2_seeds,
         phase2_inner=args.phase2_inner,
         phase2_jobs=args.phase2_jobs,
-        reject_ratio=args.reject_ratio,
+        reject_k=args.reject_k,
     )
