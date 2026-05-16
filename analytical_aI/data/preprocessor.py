@@ -19,6 +19,9 @@ from analytical_aI.data.feature_engineering import (
     calculate_avg_time_gap,
     calculate_last3f_pace_features,
     calculate_horse_venue_win_rate,
+    calculate_owner_win_rate,
+    calculate_lap_features,
+    calculate_front_runner_features,
     # calculate_popularity_rank_diff,  # combo search 非採用（20260516）
 )
 
@@ -107,6 +110,11 @@ ALL_CANDIDATE_COLS = [
     # "popularity_rank_diff",   # 人気 vs 実着順の乖離（expanding平均）
     # "horse_number_ratio",     # 相対馬番（horse_number / field_size）
     # "horse_weight_relative",  # レース内馬体重偏差
+    # 新候補 ← combo search 次次次回対象（lap_times / corner_positions / owner_id 由来）
+    "owner_win_rate_expanding",
+    "owner_win_rate_expanding_relative",
+    "horse_uneven_pace_rank_ratio",
+    "horse_crowded_front_rank_ratio",
 ]
 
 
@@ -214,6 +222,19 @@ def preprocess_data(raw_data: list[dict]) -> tuple[pd.DataFrame, list[int]]:
         df["horse_venue_win_rate"]
         - df.groupby("race_id")["horse_venue_win_rate"].transform("mean")
     )
+
+    # 馬主勝率（ベイズ平滑化・expanding）
+    df["owner_win_rate_expanding"] = calculate_owner_win_rate(df)
+    df["owner_win_rate_expanding_relative"] = (
+        df["owner_win_rate_expanding"]
+        - df.groupby("race_id")["owner_win_rate_expanding"].transform("mean")
+    )
+
+    # ラップタイム由来特徴量
+    df = calculate_lap_features(df)
+
+    # コーナー展開特徴量（逃げ・先行馬数）
+    df = calculate_front_runner_features(df)
 
     # 以下は combo search（20260516）で非採用のため無効化
     # df["popularity_rank_diff"] = calculate_popularity_rank_diff(df)

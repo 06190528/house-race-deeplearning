@@ -613,3 +613,115 @@ def calculate_historical_pci(df: pd.DataFrame) -> pd.DataFrame:
     df["past_rpci"] = past_rpci.reindex(work.index).fillna(50.0)
 
     return df
+
+
+def calculate_owner_win_rate(df: pd.DataFrame) -> pd.Series:
+    """馬主の過去勝率（ベイズ平滑化・全期間expanding）。trainer_win_rate と同じ方式。"""
+    if "owner_id" not in df.columns or "rank" not in df.columns:
+        return pd.Series(0.0, index=df.index)
+
+    C = 3.0
+    work = df[["owner_id", "race_id", "rank"]].copy()
+    work["rank"] = pd.to_numeric(work["rank"], errors="coerce")
+    work["is_win"] = np.where(work["rank"].notna(), (work["rank"] == 1).astype(float), np.nan)
+    global_mean = work["is_win"].mean()
+
+    work_sorted = work.sort_values(["owner_id", "race_id"])
+    rides = work_sorted.groupby("owner_id").cumcount()
+    wins = work_sorted.groupby("owner_id")["is_win"].transform(
+        lambda x: x.shift(1).fillna(0).cumsum()
+    )
+    result = (wins + C * global_mean) / (rides + C)
+    return pd.Series(result.values, index=work_sorted.index).reindex(work.index)
+
+
+def calculate_lap_features(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    lap_times 配列から算出する特徴量を追加する。
+
+    horse_uneven_pace_rank_ratio:
+        過去走のうちラップ変動が大きい（race_lap_range > 中央値）レースでの
+        expanding 平均着順割合。ペース変化に強い馬を検出する。
+    """
+    if "lap_times" not in df.columns:
+        return df
+
+    work = df[["horse_id", "race_id", "rank", "field_size", "lap_times"]].copy()
+    work["rank"] = pd.to_numeric(work["rank"], errors="coerce")
+    work["field_size"] = pd.to_numeric(work["field_size"], errors="coerce")
+    work["rank_ratio"] = work["rank"] / work["field_size"]
+
+    def lap_range(laps):
+        try:
+            if isinstance(laps, list) and len(laps) >= 2:
+                return float(max(laps)) - float(min(laps))
+        except Exception:
+            pass
+        return np.nan
+
+    race_ranges = df.groupby("race_id")["lap_times"].first().apply(lap_range)
+    work["race_lap_range"] = work["race_id"].map(race_ranges)
+    median_range = work["race_lap_range"].median()
+
+    work_sorted = work[["horse_id", "race_id", "rank_ratio", "race_lap_range"]].sort_values(
+        ["horse_id", "race_id"]
+    )
+
+    def _lap_stats(group):
+        lr_prev = group["race_lap_range"].shift(1)
+        rr_prev = group["rank_ratio"].shift(1)
+        uneven_rr = rr_prev.where(lr_prev > median_range)
+        cnt = uneven_rr.expanding().count()
+        mean = uneven_rr.expanding().mean().where(cnt >= 3)
+        return mean
+
+    result = work_sorted.groupby("horse_id", group_keys=False).apply(_lap_stats)
+    df["horse_uneven_pace_rank_ratio"] = result.reindex(df.index)
+    return df
+
+
+def calculate_front_runner_features(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    corner_passing（馬ごとの最終コーナー通過順位）から算出する展開特徴量。
+
+    horse_crowded_front_rank_ratio:
+        過去走のうち逃げ・先行馬が多い（race_front_runner_count > 中央値）
+        レースでの expanding 平均着順割合。
+    """
+    if "corner_passing" not in df.columns or "field_size" not in df.columns:
+        return df
+
+    work = df[["horse_id", "race_id", "rank", "field_size", "corner_passing"]].copy()
+    work["rank"] = pd.to_numeric(work["rank"], errors="coerce")
+    work["field_size"] = pd.to_numeric(work["field_size"], errors="coerce")
+    work["rank_ratio"] = work["rank"] / work["field_size"]
+
+    def last_corner(cp):
+        try:
+            if isinstance(cp, list) and len(cp) > 0:
+                return float(cp[-1])
+        except Exception:
+            pass
+        return np.nan
+
+    work["last_cp"] = work["corner_passing"].apply(last_corner)
+    work["is_front"] = (work["last_cp"] <= 3).astype(float)
+    front_count = work.groupby("race_id")["is_front"].transform("sum")
+    work["race_front_runner_count"] = front_count
+    median_front = front_count.median()
+
+    work_sorted = work[["horse_id", "race_id", "rank_ratio", "race_front_runner_count"]].sort_values(
+        ["horse_id", "race_id"]
+    )
+
+    def _front_stats(group):
+        fc_prev = group["race_front_runner_count"].shift(1)
+        rr_prev = group["rank_ratio"].shift(1)
+        crowded_rr = rr_prev.where(fc_prev > median_front)
+        cnt = crowded_rr.expanding().count()
+        mean = crowded_rr.expanding().mean().where(cnt >= 3)
+        return mean
+
+    result = work_sorted.groupby("horse_id", group_keys=False).apply(_front_stats)
+    df["horse_crowded_front_rank_ratio"] = result.reindex(df.index)
+    return df

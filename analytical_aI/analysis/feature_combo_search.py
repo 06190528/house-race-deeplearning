@@ -45,6 +45,11 @@ NEW_CANDIDATES = [
     # "popularity_rank_diff",   # 人気 vs 実着順の乖離（expanding平均）
     # "horse_number_ratio",     # 相対馬番（horse_number / field_size）
     # "horse_weight_relative",  # レース内馬体重偏差
+    # 新候補（lap_times / corner_positions / owner_id 由来）
+    "owner_win_rate_expanding",
+    "owner_win_rate_expanding_relative",
+    "horse_uneven_pace_rank_ratio",
+    "horse_crowded_front_rank_ratio",
 ]
 
 CANDIDATE_FEATURES = ALL_CANDIDATE_COLS
