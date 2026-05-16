@@ -68,6 +68,10 @@ FEATURE_COLS = [
     "horse_crowded_front_rank_ratio",    # 追加（20260516）: 先行馬多い時の着順
     "sire_win_rate_expanding_relative",  # 追加（20260517）: 父馬産駒勝率（相対） ROI 94.06%→96.21%
     "sire_win_rate_expanding",           # 追加（20260517）: 父馬産駒勝率
+    # evaluate.py 検証中（20260517）: combo new_features ベスト
+    "horse_track_condition_win_rate",
+    "horse_track_condition_win_rate_relative",
+    "horse_distance_win_rate_relative",
 ]
 
 # ---------------------------------------------------------------------------
