@@ -470,6 +470,26 @@ def calculate_popularity_features(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+def calculate_popularity_rank_diff(df: pd.DataFrame) -> pd.Series:
+    """
+    人気 vs 実着順の乖離（expanding平均）を返す。
+    diff = popularity - rank（正 = 人気より上に来た、負 = 人気より下）
+    過去の乖離傾向を shift(1) + expanding mean で集計。
+    """
+    if "horse_id" not in df.columns or "popularity" not in df.columns or "rank" not in df.columns:
+        return pd.Series(np.nan, index=df.index)
+
+    work = df[["horse_id", "race_id", "popularity", "rank"]].copy()
+    work["popularity"] = pd.to_numeric(work["popularity"], errors="coerce")
+    work["rank"] = pd.to_numeric(work["rank"], errors="coerce")
+    work["diff"] = work["popularity"] - work["rank"]
+    work_sorted = work.sort_values(["horse_id", "race_id"])
+    result = work_sorted.groupby("horse_id")["diff"].transform(
+        lambda x: x.shift(1).expanding().mean()
+    )
+    return result.reindex(work.index)
+
+
 def calculate_prev_rank(df: pd.DataFrame) -> pd.Series:
     """前走の着順（絶対値）を返す。初出走は NaN（後段で平均補完）。"""
     if "horse_id" not in df.columns or "rank" not in df.columns:
