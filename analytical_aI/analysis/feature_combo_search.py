@@ -99,8 +99,11 @@ def run_single_seed(seed, train_df, unseen_df, features, inner_optuna_trials):
 
     model = lgb.LGBMRanker(
         objective="lambdarank", metric="ndcg", boosting_type="gbdt",
-        n_estimators=1000, learning_rate=0.05, num_leaves=63,
-        importance_type="gain", random_state=seed, n_jobs=1,
+        n_estimators=1000, importance_type="gain", random_state=seed, n_jobs=1,
+        # evaluate.py と同一HP（20260517統一）
+        num_leaves=77, learning_rate=0.01947, min_child_samples=25,
+        feature_fraction=0.5828, bagging_fraction=0.6519, bagging_freq=2,
+        lambda_l1=0.6557, lambda_l2=0.4292,
     )
     model.fit(
         t_df[features], t_df['label'],
@@ -162,10 +165,15 @@ def evaluate_combo(train_df, unseen_df, features, n_seeds, inner_optuna):
 # Phase 1: Sequential Forward Selection（逐次前向き選択）
 # ---------------------------------------------------------------------------
 
-def sequential_forward_selection(train_df, unseen_df, available, n_seeds=5, inner_optuna=20, fixed=None):
+def sequential_forward_selection(train_df, unseen_df, available, n_seeds=5, inner_optuna=50, fixed=None,
+                                  reject_ratio=0.02):
     """
     fixed を起点に、available から追加するとROIが最も高くなる特徴量を1つずつ追加する。
-    前のラウンドより改善しなくなった時点で停止。
+
+    打ち切り条件（相対閾値）:
+        ラウンドベストが best_roi * (1 - reject_ratio) を下回った場合のみ終了。
+        絶対値ではなくベースラインROIに比例するため、ROIが高くなるほど許容幅も広がる。
+        例: ROI=96%, reject_ratio=0.02 → 94.08%未満で打ち切り。
     """
     selected = list(fixed) if fixed else []
     remaining = list(available)
@@ -175,6 +183,7 @@ def sequential_forward_selection(train_df, unseen_df, available, n_seeds=5, inne
     print("\n" + "=" * 60)
     print("Phase 1: Sequential Forward Selection")
     print(f"  固定特徴量: {len(selected)}個  新候補: {len(remaining)}個  n_seeds={n_seeds}  inner_optuna={inner_optuna}")
+    print(f"  打ち切り条件: best_roi × {1 - reject_ratio:.2f}（{reject_ratio*100:.0f}%相対劣化）を下回った時のみ終了")
     print("=" * 60)
 
     if selected:
@@ -198,14 +207,16 @@ def sequential_forward_selection(train_df, unseen_df, available, n_seeds=5, inne
 
         round_best_feat, round_best_roi = max(round_results, key=lambda x: x[1])
 
-        if round_best_roi <= best_roi:
-            print(f"  Round {round_num}: 改善なし（ROI={round_best_roi:.2f}% <= {best_roi:.2f}%）→ 終了")
+        reject_threshold = best_roi * (1 - reject_ratio) if best_roi > 0 else best_roi - 2.0
+        if round_best_roi < reject_threshold:
+            print(f"  Round {round_num}: 明確な劣化（{round_best_roi:.2f}% < {reject_threshold:.2f}%）→ 終了")
             break
 
         selected.append(round_best_feat)
         remaining.remove(round_best_feat)
-        best_roi = round_best_roi
-        print(f"  Round {round_num:>2}: +{round_best_feat:<40} ROI={best_roi:.2f}%  計{len(selected)}特徴量")
+        if round_best_roi > best_roi:
+            best_roi = round_best_roi
+        print(f"  Round {round_num:>2}: +{round_best_feat:<40} ROI={round_best_roi:.2f}%  計{len(selected)}特徴量")
 
     print(f"\nPhase 1 完了: ROI={best_roi:.2f}%  特徴量数={len(selected)}")
     print(f"  選択特徴量: {selected}")
@@ -306,11 +317,12 @@ def run_optuna_search(train_df, unseen_df, available, warm_start_features,
 
 def main(
     phase1_seeds=5,
-    phase1_inner=20,
+    phase1_inner=50,
     phase2_trials=60,
     phase2_seeds=10,
-    phase2_inner=30,
+    phase2_inner=80,
     phase2_jobs=2,
+    reject_ratio=0.02,
 ):
     print("データ読み込み中...")
     train_df, unseen_df = load_and_split_data(DATA_PATH, TRAIN_RATIO)
@@ -331,6 +343,7 @@ def main(
         n_seeds=phase1_seeds,
         inner_optuna=phase1_inner,
         fixed=fixed,
+        reject_ratio=reject_ratio,
     )
 
     # --- Phase 2 ---
@@ -376,11 +389,12 @@ if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description="全候補特徴量の組み合わせ最適化（2段階ハイブリッド探索）")
     parser.add_argument("--phase1-seeds",  type=int, default=5,   help="Phase1のシード数")
-    parser.add_argument("--phase1-inner",  type=int, default=20,  help="Phase1の内部Optuna試行数")
+    parser.add_argument("--phase1-inner",  type=int, default=50,  help="Phase1の内部Optuna試行数")
     parser.add_argument("--phase2-trials", type=int, default=60,  help="Phase2のOuter試行数")
     parser.add_argument("--phase2-seeds",  type=int, default=10,  help="Phase2のシード数")
-    parser.add_argument("--phase2-inner",  type=int, default=30,  help="Phase2の内部Optuna試行数")
+    parser.add_argument("--phase2-inner",  type=int, default=80,  help="Phase2の内部Optuna試行数")
     parser.add_argument("--phase2-jobs",   type=int, default=2,   help="Phase2のOptuna並列試行数")
+    parser.add_argument("--reject-ratio",  type=float, default=0.02, help="Phase1打ち切り閾値（ベースラインROIへの相対比率）")
     args = parser.parse_args()
     main(
         phase1_seeds=args.phase1_seeds,
@@ -389,4 +403,5 @@ if __name__ == "__main__":
         phase2_seeds=args.phase2_seeds,
         phase2_inner=args.phase2_inner,
         phase2_jobs=args.phase2_jobs,
+        reject_ratio=args.reject_ratio,
     )
