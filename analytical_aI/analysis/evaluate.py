@@ -119,19 +119,19 @@ def run_trial(trial_idx, train_df, unseen_df, available_features, seed):
     study   = optuna.create_study(direction="maximize", sampler=sampler)
 
     def objective(trial):
+        bet_threshold      = trial.suggest_float("bet_threshold", 1.1, 2.0)
         win_rate_threshold = trial.suggest_float("win_rate_threshold", 0.07, 0.20)
-        min_kelly          = trial.suggest_float("min_kelly", 0.0, 0.3)
-        roi, bet_races = calculate_roi_kelly(df_optuna, win_rate_threshold, min_kelly)
+        roi, bet_races = calculate_roi(df_optuna, bet_threshold, win_rate_threshold)
         if bet_races < total_races * 0.25:
             return 0.0
         return roi
 
     study.optimize(objective, n_trials=500)
 
-    roi, bet_races = calculate_roi_kelly(
+    roi, bet_races = calculate_roi(
         df_test,
+        study.best_params['bet_threshold'],
         study.best_params['win_rate_threshold'],
-        study.best_params['min_kelly'],
     )
     test_races = df_test['race_id'].nunique()
     participation = bet_races / test_races * 100 if test_races > 0 else 0.0
