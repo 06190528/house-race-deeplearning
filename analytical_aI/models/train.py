@@ -59,10 +59,12 @@ def main():
         metric="ndcg",
         boosting_type="gbdt",
         n_estimators=1000,
-        learning_rate=0.05,
-        num_leaves=63,
         importance_type="gain",
         random_state=42,
+        # hyperparameter_search（20260516）ベスト: ROI 91.79%
+        num_leaves=77, learning_rate=0.01947, min_child_samples=25,
+        feature_fraction=0.5828, bagging_fraction=0.6519, bagging_freq=2,
+        lambda_l1=0.6557, lambda_l2=0.4292,
     )
 
     model.fit(
@@ -72,7 +74,7 @@ def main():
         eval_set=[(X_val, y_val)],
         eval_group=[group_val],
         eval_at=[3, 5],
-        categorical_feature=CAT_COLS,
+        categorical_feature=[f for f in CAT_COLS if f in available_features] or 'auto',
         callbacks=[
             early_stopping(stopping_rounds=50),
             log_evaluation(period=50),
