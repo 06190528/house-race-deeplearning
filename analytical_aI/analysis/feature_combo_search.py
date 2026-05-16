@@ -219,8 +219,13 @@ def run_optuna_search(train_df, unseen_df, available, warm_start_features,
     Optuna TPE で特徴量の包含/除外を最適化。
     fixed は常に含め、available（新候補）のみ探索する。
     warm_start_features を最初の試行としてキューに投入する。
+
+    試行数は候補数に応じて自動調整: min(outer_trials, 5 * 2^N)
+    候補4個 → 80試行、候補7個 → 300試行（上限）
     """
     fixed = list(fixed) if fixed else []
+    # 組み合わせ空間 2^N に応じて上限を自動調整
+    effective_trials = min(outer_trials, max(30, 5 * (2 ** len(available))))
     trial_results = []
 
     def objective(trial):
@@ -234,7 +239,7 @@ def run_optuna_search(train_df, unseen_df, available, warm_start_features,
         is_best = not trial_results or mean_roi > max(r['roi'] for r in trial_results)
         marker = " ★ 新ベスト" if is_best else ""
         print(
-            f"  [Trial {trial.number+1:>3}/{outer_trials}] "
+            f"  [Trial {trial.number+1:>3}/{effective_trials}] "
             f"ROI={mean_roi:.2f}% ± {std_roi:.2f}%  "
             f"特徴量={len(features)}{marker}"
         )
@@ -252,8 +257,9 @@ def run_optuna_search(train_df, unseen_df, available, warm_start_features,
         warm_params = {f'use_{f}': (f in warm_start_features) for f in available}
         study.enqueue_trial(warm_params)
         print(f"  Warm start: Phase1特徴量セット（固定{len(fixed)}個 + 新候補{len(warm_start_features) - len(fixed)}個）を先頭試行として投入")
+        print(f"  Phase2 試行数: {effective_trials}（候補{len(available)}個 × 5 × 2^{len(available)} 上限）")
 
-    study.optimize(objective, n_trials=outer_trials)
+    study.optimize(objective, n_trials=effective_trials)
 
     return trial_results
 
@@ -278,8 +284,9 @@ def main(
     print(f"  {fixed}")
     print(f"\n新候補特徴量: {len(new_cands)}個")
     print(f"  {new_cands}")
+    effective_phase2 = min(phase2_trials, max(30, 5 * (2 ** len(new_cands))))
     print(f"\nPhase1設定: n_seeds={phase1_seeds}, inner_optuna={phase1_inner}")
-    print(f"Phase2設定: outer_trials={phase2_trials}, n_seeds={phase2_seeds}, inner_optuna={phase2_inner}")
+    print(f"Phase2設定: outer_trials={effective_phase2}（候補{len(new_cands)}個から自動調整）, n_seeds={phase2_seeds}, inner_optuna={phase2_inner}")
 
     # --- Phase 1 ---
     phase1_features, phase1_roi = sequential_forward_selection(
