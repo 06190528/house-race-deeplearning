@@ -46,11 +46,17 @@ FIXED_FEATURES = FEATURE_COLS
 #   avg_time_gap_normalized, race_last3f_zscore, horse_fast_close_rank_ratio, horse_slow_close_rank_ratio
 #   horse_venue_win_rate, horse_venue_win_rate_relative（combo_remaining で Round1 改善なし）
 NEW_CANDIDATES = [
-    # combo search（20260516）: keibalab 血統由来
-    "sire_bloodline",
-    "maternal_sire_bloodline",
-    "sire_win_rate_expanding",
-    "sire_win_rate_expanding_relative",
+    # combo search（20260517）: 馬場状態・距離帯・騎手直近・血統×コース種別
+    "horse_track_condition_win_rate",
+    "horse_track_condition_win_rate_relative",
+    "trainer_track_condition_win_rate",
+    "trainer_track_condition_win_rate_relative",
+    "horse_distance_win_rate",
+    "horse_distance_win_rate_relative",
+    "jockey_recent_win_rate",
+    "jockey_recent_win_rate_relative",
+    "sire_track_type_win_rate",
+    "sire_track_type_win_rate_relative",
 ]
 
 CANDIDATE_FEATURES = ALL_CANDIDATE_COLS

@@ -949,3 +949,148 @@ def calculate_sire_features(df: pd.DataFrame) -> pd.DataFrame:
     df.drop(columns=["sire_id"], inplace=True)
 
     return df
+
+
+def calculate_track_condition_features(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    馬場状態（track_condition）に基づく expanding 勝率特徴量を追加する。
+
+    horse_track_condition_win_rate:
+        馬×馬場状態別の expanding 勝率（ベイズ平滑化）。重馬場巧者などの適性を捉える。
+
+    trainer_track_condition_win_rate:
+        調教師×馬場状態別の expanding 勝率（ベイズ平滑化）。
+    """
+    required = ["horse_id", "race_id", "rank", "track_condition"]
+    if not all(c in df.columns for c in required):
+        return df
+
+    C = 3.0
+    work = df[required].copy()
+    work["rank"]   = pd.to_numeric(work["rank"], errors="coerce")
+    work["is_win"] = np.where(work["rank"].notna(), (work["rank"] == 1).astype(float), np.nan)
+    global_mean    = work["is_win"].mean()
+
+    work_sorted = work.sort_values(["horse_id", "track_condition", "race_id"])
+    rides = work_sorted.groupby(["horse_id", "track_condition"]).cumcount()
+    _sh   = work_sorted.groupby(["horse_id", "track_condition"])["is_win"].shift(1).fillna(0)
+    wins  = _sh.groupby([work_sorted["horse_id"], work_sorted["track_condition"]]).cumsum()
+    result = (wins + C * global_mean) / (rides + C)
+    df["horse_track_condition_win_rate"] = pd.Series(result.values, index=work_sorted.index).reindex(df.index)
+    df["horse_track_condition_win_rate_relative"] = (
+        df["horse_track_condition_win_rate"]
+        - df.groupby("race_id")["horse_track_condition_win_rate"].transform("mean")
+    )
+
+    trainer_col = next((c for c in ["trainer_id", "trainer"] if c in df.columns), None)
+    if trainer_col:
+        work2 = df[[trainer_col, "race_id", "rank", "track_condition"]].copy()
+        work2["rank"]   = pd.to_numeric(work2["rank"], errors="coerce")
+        work2["is_win"] = np.where(work2["rank"].notna(), (work2["rank"] == 1).astype(float), np.nan)
+        work2_sorted = work2.sort_values([trainer_col, "track_condition", "race_id"])
+        rides2 = work2_sorted.groupby([trainer_col, "track_condition"]).cumcount()
+        _sh2   = work2_sorted.groupby([trainer_col, "track_condition"])["is_win"].shift(1).fillna(0)
+        wins2  = _sh2.groupby([work2_sorted[trainer_col], work2_sorted["track_condition"]]).cumsum()
+        result2 = (wins2 + C * global_mean) / (rides2 + C)
+        df["trainer_track_condition_win_rate"] = pd.Series(result2.values, index=work2_sorted.index).reindex(df.index)
+        df["trainer_track_condition_win_rate_relative"] = (
+            df["trainer_track_condition_win_rate"]
+            - df.groupby("race_id")["trainer_track_condition_win_rate"].transform("mean")
+        )
+
+    return df
+
+
+def calculate_distance_win_rate(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    距離帯別（200m刻み）の expanding 勝率特徴量を追加する。
+
+    horse_distance_win_rate:
+        馬×距離帯別の expanding 勝率（ベイズ平滑化）。短距離/長距離適性を捉える。
+    """
+    required = ["horse_id", "race_id", "rank", "distance"]
+    if not all(c in df.columns for c in required):
+        return df
+
+    C = 3.0
+    work = df[required].copy()
+    work["rank"]        = pd.to_numeric(work["rank"],     errors="coerce")
+    work["distance"]    = pd.to_numeric(work["distance"], errors="coerce")
+    work["dist_bucket"] = (work["distance"] // 200 * 200).astype("Int64")
+    work["is_win"]      = np.where(work["rank"].notna(), (work["rank"] == 1).astype(float), np.nan)
+    global_mean         = work["is_win"].mean()
+
+    work_sorted = work.sort_values(["horse_id", "dist_bucket", "race_id"])
+    rides = work_sorted.groupby(["horse_id", "dist_bucket"]).cumcount()
+    _sh   = work_sorted.groupby(["horse_id", "dist_bucket"])["is_win"].shift(1).fillna(0)
+    wins  = _sh.groupby([work_sorted["horse_id"], work_sorted["dist_bucket"]]).cumsum()
+    result = (wins + C * global_mean) / (rides + C)
+    df["horse_distance_win_rate"] = pd.Series(result.values, index=work_sorted.index).reindex(df.index)
+    df["horse_distance_win_rate_relative"] = (
+        df["horse_distance_win_rate"]
+        - df.groupby("race_id")["horse_distance_win_rate"].transform("mean")
+    )
+
+    return df
+
+
+def calculate_jockey_recent_win_rate(df: pd.DataFrame, window: int = 30) -> pd.Series:
+    """
+    騎手の直近N走勝率（ローリング）を返す。
+    通算勝率（expanding）が長期傾向を捉えるのに対し、直近フォームを捉える。
+    """
+    jockey_col = "jockey_id" if "jockey_id" in df.columns else "jockey"
+    if jockey_col not in df.columns:
+        return pd.Series(np.nan, index=df.index)
+
+    work = df[[jockey_col, "race_id", "rank"]].copy()
+    work["rank"]   = pd.to_numeric(work["rank"], errors="coerce")
+    work["is_win"] = (work["rank"] == 1).astype(int)
+    work_sorted    = work.sort_values([jockey_col, "race_id"])
+
+    _sh   = work_sorted.groupby(jockey_col)["is_win"].shift(1).fillna(0)
+    wins  = _sh.groupby(work_sorted[jockey_col]).rolling(window=window, min_periods=5).sum().reset_index(level=0, drop=True)
+    rides = _sh.groupby(work_sorted[jockey_col]).rolling(window=window, min_periods=5).count().reset_index(level=0, drop=True)
+    result = np.where(rides >= 5, wins / rides, np.nan)
+    return pd.Series(result, index=work_sorted.index).reindex(work.index)
+
+
+def calculate_sire_track_type_win_rate(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    父馬産駒の芝/ダ別 expanding 勝率を追加する。
+
+    sire_track_type_win_rate:
+        父馬の産駒を芝/ダ別に集計した expanding 勝率（ベイズ平滑化）。
+        血統×コース種別の適性を捉える（ダート血統・芝血統など）。
+    """
+    required = ["horse_id", "race_id", "rank", "track_type"]
+    if not all(c in df.columns for c in required):
+        return df
+
+    pedigree = _load_pedigree()
+    if not pedigree:
+        df["sire_track_type_win_rate"]          = np.nan
+        df["sire_track_type_win_rate_relative"] = np.nan
+        return df
+
+    C = 3.0
+    sire_id_map = {k: v.get("sire_id") for k, v in pedigree.items() if v}
+    work = df[required].copy()
+    work["rank"]    = pd.to_numeric(work["rank"], errors="coerce")
+    work["is_win"]  = np.where(work["rank"].notna(), (work["rank"] == 1).astype(float), np.nan)
+    work["sire_id"] = df["horse_id"].astype(str).map(sire_id_map)
+    global_mean     = work["is_win"].mean()
+
+    work_valid  = work.dropna(subset=["sire_id"])
+    work_sorted = work_valid.sort_values(["sire_id", "track_type", "race_id"])
+    rides = work_sorted.groupby(["sire_id", "track_type"]).cumcount()
+    _sh   = work_sorted.groupby(["sire_id", "track_type"])["is_win"].shift(1).fillna(0)
+    wins  = _sh.groupby([work_sorted["sire_id"], work_sorted["track_type"]]).cumsum()
+    result = (wins + C * global_mean) / (rides + C)
+    df["sire_track_type_win_rate"] = pd.Series(result.values, index=work_sorted.index).reindex(df.index)
+    df["sire_track_type_win_rate_relative"] = (
+        df["sire_track_type_win_rate"]
+        - df.groupby("race_id")["sire_track_type_win_rate"].transform("mean")
+    )
+
+    return df

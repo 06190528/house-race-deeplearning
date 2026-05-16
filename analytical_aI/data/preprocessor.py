@@ -25,6 +25,10 @@ from analytical_aI.data.feature_engineering import (
     calculate_margin_features,
     calculate_sire_features,
     calculate_speed_index,
+    calculate_track_condition_features,
+    calculate_distance_win_rate,
+    calculate_jockey_recent_win_rate,
+    calculate_sire_track_type_win_rate,
     # calculate_popularity_rank_diff,  # combo search 非採用（20260516）
 )
 
@@ -136,6 +140,17 @@ ALL_CANDIDATE_COLS = [
     # "speed_index",
     "prev_speed_index_expanding",
     "prev_speed_index_expanding_relative",
+    # combo search 20260517 対象（馬場状態・距離帯・騎手直近・血統×コース種別）
+    "horse_track_condition_win_rate",
+    "horse_track_condition_win_rate_relative",
+    "trainer_track_condition_win_rate",
+    "trainer_track_condition_win_rate_relative",
+    "horse_distance_win_rate",
+    "horse_distance_win_rate_relative",
+    "jockey_recent_win_rate",
+    "jockey_recent_win_rate_relative",
+    "sire_track_type_win_rate",
+    "sire_track_type_win_rate_relative",
 ]
 
 
@@ -262,6 +277,22 @@ def preprocess_data(raw_data: list[dict]) -> tuple[pd.DataFrame, list[int]]:
 
     # 血統特徴量（keibalab pedigree.json 由来）
     df = calculate_sire_features(df)
+
+    # 馬場状態×馬・調教師別勝率（ベイズ平滑化・expanding）
+    df = calculate_track_condition_features(df)
+
+    # 距離帯別（200m刻み）馬勝率（ベイズ平滑化・expanding）
+    df = calculate_distance_win_rate(df)
+
+    # 騎手の直近30走勝率（ローリング）
+    df["jockey_recent_win_rate"] = calculate_jockey_recent_win_rate(df, window=30)
+    df["jockey_recent_win_rate_relative"] = (
+        df["jockey_recent_win_rate"]
+        - df.groupby("race_id")["jockey_recent_win_rate"].transform("mean")
+    )
+
+    # 父馬産駒の芝/ダ別勝率（ベイズ平滑化・expanding）
+    df = calculate_sire_track_type_win_rate(df)
 
     # 以下は combo search（20260516）で非採用のため無効化
     # df["popularity_rank_diff"] = calculate_popularity_rank_diff(df)
