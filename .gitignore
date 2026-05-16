@@ -16,6 +16,7 @@ racedata/
 raceRawHtmlData/
 training_data/
 untouched_data/
+functions/scrape/keibalab/data/
 
 # Model files   
 *.joblib
@@ -30,3 +31,7 @@ memos/
 # nohup output files / run logs
 *.out
 logs/
+functions/scrape/keibalab/data/
+functions/scrape/keibalab/pedigree.json
+functions/scrape/keibalab/scrape.log
+functions/scrape/keibalab/failed_ids.txt
