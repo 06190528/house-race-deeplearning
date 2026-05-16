@@ -782,9 +782,10 @@ def calculate_margin_features(df: pd.DataFrame) -> pd.DataFrame:
     work["margin_from_winner"] = work_sorted_race["margin_from_winner"].reindex(work.index)
 
     # 勝ち馬の着差: rank=2 の margin_lengths をそのレースのrank=1馬に付与
+    # 同着でrace_idが重複する場合は最初の値を使う
     race_winning_margin = (
         work_sorted_race[work_sorted_race["rank"] == 2]
-        .set_index("race_id")["margin_lengths"]
+        .groupby("race_id")["margin_lengths"].first()
     )
     work["winning_margin"] = np.where(
         work["rank"] == 1,

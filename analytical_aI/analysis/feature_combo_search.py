@@ -180,20 +180,20 @@ def sequential_forward_selection(train_df, unseen_df, available, n_seeds=5, inne
 
     while remaining:
         round_num += 1
-        round_best_roi = -np.inf
-        round_best_feat = None
 
-        for feat in remaining:
+        # ラウンド内の全候補を並列評価
+        def _eval_candidate(feat):
             candidate = selected + [feat]
             if len(candidate) < 3:
-                continue
+                return feat, -np.inf
             mean_roi, _ = evaluate_combo(train_df, unseen_df, candidate, n_seeds, inner_optuna)
-            if mean_roi > round_best_roi:
-                round_best_roi = mean_roi
-                round_best_feat = feat
+            return feat, mean_roi
 
-        if round_best_feat is None:
-            break
+        with ThreadPoolExecutor(max_workers=len(remaining)) as executor:
+            futures = [executor.submit(_eval_candidate, feat) for feat in remaining]
+            round_results = [f.result() for f in as_completed(futures)]
+
+        round_best_feat, round_best_roi = max(round_results, key=lambda x: x[1])
 
         if round_best_roi <= best_roi:
             print(f"  Round {round_num}: 改善なし（ROI={round_best_roi:.2f}% <= {best_roi:.2f}%）→ 終了")
@@ -214,7 +214,8 @@ def sequential_forward_selection(train_df, unseen_df, available, n_seeds=5, inne
 # ---------------------------------------------------------------------------
 
 def run_optuna_search(train_df, unseen_df, available, warm_start_features,
-                      outer_trials=300, n_seeds=10, inner_optuna=30, fixed=None):
+                      outer_trials=300, n_seeds=10, inner_optuna=30, fixed=None,
+                      phase2_jobs=2):
     """
     Optuna TPE で特徴量の包含/除外を最適化。
     fixed は常に含め、available（新候補）のみ探索する。
@@ -222,11 +223,12 @@ def run_optuna_search(train_df, unseen_df, available, warm_start_features,
 
     試行数は候補数に応じて自動調整: min(outer_trials, 5 * 2^N)
     候補4個 → 80試行、候補7個 → 300試行（上限）
+    phase2_jobs: Optuna の並列試行数（TPEは逐次が理想だが少数なら効果あり）
     """
     fixed = list(fixed) if fixed else []
-    # 組み合わせ空間 2^N に応じて上限を自動調整
     effective_trials = min(outer_trials, max(30, 5 * (2 ** len(available))))
     trial_results = []
+    lock = __import__("threading").Lock()
 
     def objective(trial):
         new = [f for f in available if trial.suggest_categorical(f'use_{f}', [True, False])]
@@ -236,15 +238,16 @@ def run_optuna_search(train_df, unseen_df, available, warm_start_features,
 
         mean_roi, std_roi = evaluate_combo(train_df, unseen_df, features, n_seeds, inner_optuna)
 
-        is_best = not trial_results or mean_roi > max(r['roi'] for r in trial_results)
-        marker = " ★ 新ベスト" if is_best else ""
-        print(
-            f"  [Trial {trial.number+1:>3}/{effective_trials}] "
-            f"ROI={mean_roi:.2f}% ± {std_roi:.2f}%  "
-            f"特徴量={len(features)}{marker}"
-        )
+        with lock:
+            is_best = not trial_results or mean_roi > max(r['roi'] for r in trial_results)
+            marker = " ★ 新ベスト" if is_best else ""
+            print(
+                f"  [Trial {trial.number+1:>3}/{effective_trials}] "
+                f"ROI={mean_roi:.2f}% ± {std_roi:.2f}%  "
+                f"特徴量={len(features)}{marker}"
+            )
+            trial_results.append({'trial': trial.number + 1, 'features': features[:], 'roi': mean_roi, 'std': std_roi})
 
-        trial_results.append({'trial': trial.number + 1, 'features': features[:], 'roi': mean_roi, 'std': std_roi})
         return mean_roi
 
     study = optuna.create_study(
@@ -252,14 +255,13 @@ def run_optuna_search(train_df, unseen_df, available, warm_start_features,
         sampler=optuna.samplers.TPESampler(seed=42),
     )
 
-    # Phase 1 の結果を warm start として先頭に投入
     if warm_start_features:
         warm_params = {f'use_{f}': (f in warm_start_features) for f in available}
         study.enqueue_trial(warm_params)
         print(f"  Warm start: Phase1特徴量セット（固定{len(fixed)}個 + 新候補{len(warm_start_features) - len(fixed)}個）を先頭試行として投入")
-        print(f"  Phase2 試行数: {effective_trials}（候補{len(available)}個 × 5 × 2^{len(available)} 上限）")
+        print(f"  Phase2 試行数: {effective_trials}（候補{len(available)}個から自動調整）  並列: {phase2_jobs}workers")
 
-    study.optimize(objective, n_trials=effective_trials)
+    study.optimize(objective, n_trials=effective_trials, n_jobs=phase2_jobs)
 
     return trial_results
 
@@ -274,6 +276,7 @@ def main(
     phase2_trials=300,
     phase2_seeds=10,
     phase2_inner=30,
+    phase2_jobs=2,
 ):
     print("データ読み込み中...")
     train_df, unseen_df = load_and_split_data(DATA_PATH, TRAIN_RATIO)
@@ -307,6 +310,7 @@ def main(
         n_seeds=phase2_seeds,
         inner_optuna=phase2_inner,
         fixed=fixed,
+        phase2_jobs=phase2_jobs,
     )
 
     # --- 結果出力 ---
@@ -342,6 +346,7 @@ if __name__ == "__main__":
     parser.add_argument("--phase2-trials", type=int, default=300, help="Phase2のOuter試行数")
     parser.add_argument("--phase2-seeds",  type=int, default=10,  help="Phase2のシード数")
     parser.add_argument("--phase2-inner",  type=int, default=30,  help="Phase2の内部Optuna試行数")
+    parser.add_argument("--phase2-jobs",   type=int, default=2,   help="Phase2のOptuna並列試行数")
     args = parser.parse_args()
     main(
         phase1_seeds=args.phase1_seeds,
@@ -349,4 +354,5 @@ if __name__ == "__main__":
         phase2_trials=args.phase2_trials,
         phase2_seeds=args.phase2_seeds,
         phase2_inner=args.phase2_inner,
+        phase2_jobs=args.phase2_jobs,
     )
