@@ -3,7 +3,9 @@ import pandas as pd
 import numpy as np
 from pathlib import Path
 
-PEDIGREE_PATH = Path(__file__).parent.parent.parent / "functions/scrape/keibalab/pedigree.json"
+PEDIGREE_PATH          = Path(__file__).parent.parent.parent / "functions/scrape/pedigree.json"
+PEDIGREE_KEIBALAB_PATH = Path(__file__).parent.parent.parent / "functions/scrape/keibalab/pedigree.json"
+PEDIGREE_NETKEIBA_PATH = Path(__file__).parent.parent.parent / "functions/scrape/netkeiba/pedigree_netkeiba.json"
 
 
 def calculate_avg_time_gap(df: pd.DataFrame) -> pd.Series:
@@ -70,20 +72,19 @@ def calculate_last3f_pace_features(df: pd.DataFrame) -> pd.DataFrame:
         ["horse_id", "race_id"]
     )
 
-    def _close_stats(group):
-        pz_prev = group["race_last3f_zscore"].shift(1)
-        rr_prev = group["rank_ratio"].shift(1)
-        fast_rr = rr_prev.where(pz_prev < 0)   # 後半速い（差し有利）
-        slow_rr = rr_prev.where(pz_prev >= 0)  # 後半遅い（先行有利）
-        fast_cnt = fast_rr.expanding().count()
-        slow_cnt = slow_rr.expanding().count()
-        fast_mean = fast_rr.expanding().mean().where(fast_cnt >= 3)
-        slow_mean = slow_rr.expanding().mean().where(slow_cnt >= 3)
-        return pd.DataFrame({"fast_close": fast_mean, "slow_close": slow_mean}, index=group.index)
-
-    close_stats = work_sorted.groupby("horse_id", group_keys=False).apply(_close_stats)
-    df["horse_fast_close_rank_ratio"] = close_stats["fast_close"].reindex(df.index)
-    df["horse_slow_close_rank_ratio"] = close_stats["slow_close"].reindex(df.index)
+    hid = work_sorted["horse_id"]
+    pz_prev = work_sorted.groupby("horse_id")["race_last3f_zscore"].shift(1)
+    rr_prev = work_sorted.groupby("horse_id")["rank_ratio"].shift(1)
+    fast_rr = rr_prev.where(pz_prev < 0)
+    slow_rr = rr_prev.where(pz_prev >= 0)
+    fast_exp = fast_rr.groupby(hid).expanding()
+    slow_exp = slow_rr.groupby(hid).expanding()
+    fast_cnt  = fast_exp.count().reset_index(level=0, drop=True)
+    fast_mean = fast_exp.mean().reset_index(level=0, drop=True)
+    slow_cnt  = slow_exp.count().reset_index(level=0, drop=True)
+    slow_mean = slow_exp.mean().reset_index(level=0, drop=True)
+    df["horse_fast_close_rank_ratio"] = fast_mean.where(fast_cnt >= 3).reindex(df.index)
+    df["horse_slow_close_rank_ratio"] = slow_mean.where(slow_cnt >= 3).reindex(df.index)
 
     return df
 
@@ -162,20 +163,19 @@ def calculate_pace_features(df: pd.DataFrame) -> pd.DataFrame:
         ["horse_id", "race_id"]
     )
 
-    def _pace_stats(group):
-        pz_prev = group["race_pace_zscore"].shift(1)
-        rr_prev = group["rank_ratio"].shift(1)
-        fast_rr = rr_prev.where(pz_prev > 0)
-        slow_rr = rr_prev.where(pz_prev <= 0)
-        fast_cnt = fast_rr.expanding().count()
-        slow_cnt = slow_rr.expanding().count()
-        fast_mean = fast_rr.expanding().mean().where(fast_cnt >= 3)
-        slow_mean = slow_rr.expanding().mean().where(slow_cnt >= 3)
-        return pd.DataFrame({"fast": fast_mean, "slow": slow_mean}, index=group.index)
-
-    pace_stats = work_sorted.groupby("horse_id", group_keys=False).apply(_pace_stats)
-    df["horse_fast_pace_rank_ratio"] = pace_stats["fast"].reindex(df.index)
-    df["horse_slow_pace_rank_ratio"] = pace_stats["slow"].reindex(df.index)
+    hid = work_sorted["horse_id"]
+    pz_prev = work_sorted.groupby("horse_id")["race_pace_zscore"].shift(1)
+    rr_prev = work_sorted.groupby("horse_id")["rank_ratio"].shift(1)
+    fast_rr = rr_prev.where(pz_prev > 0)
+    slow_rr = rr_prev.where(pz_prev <= 0)
+    fast_exp = fast_rr.groupby(hid).expanding()
+    slow_exp = slow_rr.groupby(hid).expanding()
+    fast_cnt  = fast_exp.count().reset_index(level=0, drop=True)
+    fast_mean = fast_exp.mean().reset_index(level=0, drop=True)
+    slow_cnt  = slow_exp.count().reset_index(level=0, drop=True)
+    slow_mean = slow_exp.mean().reset_index(level=0, drop=True)
+    df["horse_fast_pace_rank_ratio"] = fast_mean.where(fast_cnt >= 3).reindex(df.index)
+    df["horse_slow_pace_rank_ratio"] = slow_mean.where(slow_cnt >= 3).reindex(df.index)
     df["horse_pace_sensitivity"] = (
         df["horse_fast_pace_rank_ratio"] - df["horse_slow_pace_rank_ratio"]
     )
@@ -199,16 +199,13 @@ def calculate_jockey_win_rate(df: pd.DataFrame, window: int | None = None) -> pd
 
     if window is None:
         rides = work_sorted.groupby(jockey_col).cumcount()
-        wins  = work_sorted.groupby(jockey_col)["is_win"].transform(
-            lambda x: x.shift(1).cumsum().fillna(0)
-        )
+        _sh   = work_sorted.groupby(jockey_col)["is_win"].shift(1).fillna(0)
+        wins  = _sh.groupby(work_sorted[jockey_col]).cumsum()
     else:
-        wins  = work_sorted.groupby(jockey_col)["is_win"].transform(
-            lambda x: x.shift(1).rolling(window=window, min_periods=1).sum().fillna(0)
-        )
-        rides = work_sorted.groupby(jockey_col)["is_win"].transform(
-            lambda x: x.shift(1).rolling(window=window, min_periods=1).count().fillna(0)
-        )
+        _sh   = work_sorted.groupby(jockey_col)["is_win"].shift(1).fillna(0)
+        _gb   = _sh.groupby(work_sorted[jockey_col])
+        wins  = _gb.rolling(window=window, min_periods=1).sum().reset_index(level=0, drop=True)
+        rides = _gb.rolling(window=window, min_periods=1).count().reset_index(level=0, drop=True)
 
     result = np.where(rides >= 20, wins / rides, 0.0)
     return pd.Series(result, index=work_sorted.index).reindex(work.index)
@@ -227,9 +224,8 @@ def calculate_last3f_zscore(df: pd.DataFrame) -> pd.Series:
     work["_z_tmp"] = work.groupby("race_id")["last_3f"].transform(zscore)
 
     work_sorted = work.sort_values(["horse_id", "race_id"])
-    historical = work_sorted.groupby("horse_id")["_z_tmp"].transform(
-        lambda x: x.shift(1).rolling(window=3, min_periods=1).mean()
-    )
+    _sh = work_sorted.groupby("horse_id")["_z_tmp"].shift(1)
+    historical = _sh.groupby(work_sorted["horse_id"]).rolling(window=3, min_periods=1).mean().reset_index(level=0, drop=True)
 
     return historical.reindex(work.index)
 
@@ -244,9 +240,7 @@ def calculate_prev_time_diff(df: pd.DataFrame) -> pd.Series:
     work["time_diff"] = work["time"] - work["winner_time"]
 
     work_sorted = work.sort_values(["horse_id", "race_id"])
-    prev_diff = work_sorted.groupby("horse_id")["time_diff"].transform(
-        lambda x: x.shift(1)
-    )
+    prev_diff = work_sorted.groupby("horse_id")["time_diff"].shift(1)
 
     return prev_diff.reindex(work.index).fillna(10.0)
 
@@ -259,9 +253,7 @@ def calculate_prev_rank_ratio(df: pd.DataFrame) -> pd.Series:
     work["rank_ratio"] = work["rank"] / work["field_size"]
 
     work_sorted = work.sort_values(["horse_id", "race_id"])
-    prev_ratio = work_sorted.groupby("horse_id")["rank_ratio"].transform(
-        lambda x: x.shift(1)
-    )
+    prev_ratio = work_sorted.groupby("horse_id")["rank_ratio"].shift(1)
 
     return prev_ratio.reindex(work.index).fillna(0.5)
 
@@ -277,9 +269,8 @@ def calculate_jockey_track_win_rate(df: pd.DataFrame) -> pd.Series:
     work_sorted = work.sort_values([jockey_col, "track_type", "race_id"])
 
     rides = work_sorted.groupby([jockey_col, "track_type"]).cumcount()
-    wins = work_sorted.groupby([jockey_col, "track_type"])["is_win"].transform(
-        lambda x: x.shift(1).cumsum().fillna(0)
-    )
+    _sh   = work_sorted.groupby([jockey_col, "track_type"])["is_win"].shift(1).fillna(0)
+    wins  = _sh.groupby([work_sorted[jockey_col], work_sorted["track_type"]]).cumsum()
 
     result = np.where(rides > 0, wins / rides, 0.0)
     return pd.Series(result, index=work_sorted.index).reindex(work.index)
@@ -316,12 +307,12 @@ def add_advanced_features(df: pd.DataFrame) -> pd.DataFrame:
     # --- Tier 1 ---
     if "date" in df.columns and "horse_id" in df.columns:
         work = df[["horse_id", "race_id", "date"]].sort_values(["horse_id", "race_id"])
-        prev_date = work.groupby("horse_id")["date"].transform(lambda x: x.shift(1))
+        prev_date = work.groupby("horse_id")["date"].shift(1)
         df["days_since_last_race"] = (work["date"] - prev_date).dt.days.astype(float).reindex(df.index)
 
     if dist_col and "horse_id" in df.columns:
         work = df[["horse_id", "race_id", dist_col]].sort_values(["horse_id", "race_id"])
-        prev_dist = work.groupby("horse_id")[dist_col].transform(lambda x: x.shift(1))
+        prev_dist = work.groupby("horse_id")[dist_col].shift(1)
         df["distance_diff"] = (work[dist_col] - prev_dist).reindex(df.index)
 
     if "weight_carried" in df.columns and "horse_weight" in df.columns:
@@ -331,8 +322,7 @@ def add_advanced_features(df: pd.DataFrame) -> pd.DataFrame:
         work = df[["horse_id", "race_id", "rank", "field_size"]].sort_values(["horse_id", "race_id"]).copy()
         work["__rank_ratio"] = work["rank"] / work["field_size"]
         df["prev_rank_ratio"] = (
-            work.groupby("horse_id")["__rank_ratio"]
-            .transform(lambda x: x.shift(1))
+            work.groupby("horse_id")["__rank_ratio"].shift(1)
             .reindex(df.index)
         )
 
@@ -342,9 +332,8 @@ def add_advanced_features(df: pd.DataFrame) -> pd.DataFrame:
     if jockey_col and "__is_win" in df.columns:
         work = df[[jockey_col, "race_id", "__is_win"]].sort_values([jockey_col, "race_id"])
         rides = work.groupby(jockey_col).cumcount()
-        wins = work.groupby(jockey_col)["__is_win"].transform(
-            lambda x: x.shift(1).fillna(0).cumsum()
-        )
+        _sh   = work.groupby(jockey_col)["__is_win"].shift(1).fillna(0)
+        wins  = _sh.groupby(work[jockey_col]).cumsum()
         df["jockey_win_rate_expanding"] = (
             ((wins + C * global_mean) / (rides + C)).reindex(df.index)
         )
@@ -354,18 +343,18 @@ def add_advanced_features(df: pd.DataFrame) -> pd.DataFrame:
             ["horse_id", "track_type", "race_id"]
         )
         rides = work.groupby(["horse_id", "track_type"]).cumcount()
-        wins = work.groupby(["horse_id", "track_type"])["__is_win"].transform(
-            lambda x: x.shift(1).fillna(0).cumsum()
-        )
+        _sh   = work.groupby(["horse_id", "track_type"])["__is_win"].shift(1).fillna(0)
+        wins  = _sh.groupby([work["horse_id"], work["track_type"]]).cumsum()
         df["horse_track_win_rate"] = (
             ((wins + C * global_mean) / (rides + C)).reindex(df.index)
         )
 
     if "prize" in df.columns and "horse_id" in df.columns:
         work = df[["horse_id", "race_id", "prize"]].sort_values(["horse_id", "race_id"])
+        _sh = work.groupby("horse_id")["prize"].shift(1)
         df["prev_prize_median_5"] = (
-            work.groupby("horse_id")["prize"]
-            .transform(lambda x: x.shift(1).rolling(window=5, min_periods=1).median())
+            _sh.groupby(work["horse_id"]).rolling(window=5, min_periods=1).median()
+            .reset_index(level=0, drop=True)
             .reindex(df.index)
         )
 
@@ -468,7 +457,7 @@ def calculate_popularity_features(df: pd.DataFrame) -> pd.DataFrame:
     work["popularity"] = pd.to_numeric(work["popularity"], errors="coerce")
     work_sorted = work.sort_values(["horse_id", "race_id"])
 
-    prev_pop = work_sorted.groupby("horse_id")["popularity"].transform(lambda x: x.shift(1))
+    prev_pop = work_sorted.groupby("horse_id")["popularity"].shift(1)
     df["prev_popularity"] = prev_pop.reindex(work.index)
     df["popularity_change"] = df["popularity"] - df["prev_popularity"]
     return df
@@ -502,7 +491,7 @@ def calculate_prev_rank(df: pd.DataFrame) -> pd.Series:
     work = df[["horse_id", "race_id", "rank"]].copy()
     work["rank"] = pd.to_numeric(work["rank"], errors="coerce")
     work_sorted = work.sort_values(["horse_id", "race_id"])
-    prev = work_sorted.groupby("horse_id")["rank"].transform(lambda x: x.shift(1))
+    prev = work_sorted.groupby("horse_id")["rank"].shift(1)
     return prev.reindex(work.index)
 
 
@@ -821,11 +810,85 @@ def calculate_margin_features(df: pd.DataFrame) -> pd.DataFrame:
 # 血統特徴量（競馬ラボ pedigree.json 由来）
 # ---------------------------------------------------------------------------
 
+def calculate_speed_index(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    スピード指数を計算する。
+
+    speed_index（当該レースの指数）:
+        (base_time - actual_time) × (distance / 200) + (weight_carried - 55) × 2 + 80
+        base_time = (venue_code, distance, track_type, track_condition) ごとの expanding 平均
+        ※ base_time は expanding mean（sort by race_id）でリーク防止
+
+    prev_speed_index_expanding:
+        馬ごとの過去スピード指数の expanding 平均（shift(1) でリーク防止）
+
+    prev_speed_index_expanding_relative:
+        レース内相対値（レース平均を引く）
+    """
+    required = ["time", "weight_carried", "distance", "track_type", "track_condition", "race_id", "horse_id", "venue_code"]
+    for col in required:
+        if col not in df.columns:
+            df["speed_index"] = np.nan
+            df["prev_speed_index_expanding"] = np.nan
+            df["prev_speed_index_expanding_relative"] = np.nan
+            return df
+
+    work = df[required].copy()
+    work["time"]           = pd.to_numeric(work["time"],           errors="coerce")
+    work["weight_carried"] = pd.to_numeric(work["weight_carried"], errors="coerce")
+    work["distance"]       = pd.to_numeric(work["distance"],       errors="coerce")
+
+    # base_time: (venue_code, distance, track_type, track_condition) × race_id の expanding 平均
+    group_key = ["venue_code", "distance", "track_type", "track_condition"]
+    work_sorted = work.sort_values(["venue_code", "distance", "track_type", "track_condition", "race_id"])
+    work_sorted["base_time"] = work_sorted.groupby(group_key)["time"].transform(
+        lambda x: x.expanding().mean().shift(1)
+    )
+    # 初回（NaN）は全体平均で補完
+    work["base_time"] = pd.Series(work_sorted["base_time"].values, index=work_sorted.index).reindex(work.index)
+    overall_mean = work.groupby(group_key)["time"].transform("mean")
+    work["base_time"] = work["base_time"].fillna(overall_mean)
+
+    # speed_index
+    dist_coeff = work["distance"] / 200.0
+    weight_adj = (work["weight_carried"] - 55) * 2
+    work["speed_index"] = (work["base_time"] - work["time"]) * dist_coeff + weight_adj + 80
+
+    df["speed_index"] = work["speed_index"]
+
+    # prev_speed_index_expanding: 馬ごとの過去指数 expanding 平均（shift(1)）
+    work2 = df[["horse_id", "race_id", "speed_index"]].copy()
+    work2_sorted = work2.sort_values(["horse_id", "race_id"])
+    _sh = work2_sorted.groupby("horse_id")["speed_index"].shift(1)
+    df["prev_speed_index_expanding"] = (
+        _sh.groupby(work2_sorted["horse_id"]).expanding().mean()
+        .reset_index(level=0, drop=True)
+        .reindex(df.index)
+    )
+
+    df["prev_speed_index_expanding_relative"] = (
+        df["prev_speed_index_expanding"]
+        - df.groupby("race_id")["prev_speed_index_expanding"].transform("mean")
+    )
+
+    return df
+
+
 def _load_pedigree() -> dict:
-    if not PEDIGREE_PATH.exists():
-        return {}
-    with open(PEDIGREE_PATH, encoding="utf-8") as f:
-        return json.load(f)
+    """統合血統データをロードする。merge_pedigree.py で生成した pedigree.json を優先使用。"""
+    # 統合済みファイルがあればそれを使う
+    if PEDIGREE_PATH.exists():
+        with open(PEDIGREE_PATH, encoding="utf-8") as f:
+            return json.load(f)
+    # フォールバック: 個別ファイルをその場でマージ
+    pedigree: dict = {}
+    if PEDIGREE_NETKEIBA_PATH.exists():
+        with open(PEDIGREE_NETKEIBA_PATH, encoding="utf-8") as f:
+            pedigree.update(json.load(f))
+    if PEDIGREE_KEIBALAB_PATH.exists():
+        with open(PEDIGREE_KEIBALAB_PATH, encoding="utf-8") as f:
+            pedigree.update(json.load(f))
+    return pedigree
 
 
 def calculate_sire_features(df: pd.DataFrame) -> pd.DataFrame:
@@ -848,11 +911,14 @@ def calculate_sire_features(df: pd.DataFrame) -> pd.DataFrame:
         df["sire_win_rate_expanding_relative"] = np.nan
         return df
 
-    # horse_id → sire_id, bloodlines を対応付け
+    # horse_id → sire_id, bloodlines を対応付け（dict直参照でlambdaより高速）
     horse_ids = df["horse_id"].astype(str)
-    df["sire_id"]               = horse_ids.map(lambda h: pedigree.get(h, {}).get("sire_id"))
-    df["sire_bloodline"]        = horse_ids.map(lambda h: pedigree.get(h, {}).get("sire_bloodline"))
-    df["maternal_sire_bloodline"] = horse_ids.map(lambda h: pedigree.get(h, {}).get("maternal_sire_bloodline"))
+    sire_id_map   = {k: v.get("sire_id")               for k, v in pedigree.items() if v}
+    sire_bl_map   = {k: v.get("sire_bloodline")         for k, v in pedigree.items() if v}
+    mat_sire_map  = {k: v.get("maternal_sire_bloodline") for k, v in pedigree.items() if v}
+    df["sire_id"]               = horse_ids.map(sire_id_map)
+    df["sire_bloodline"]        = horse_ids.map(sire_bl_map)
+    df["maternal_sire_bloodline"] = horse_ids.map(mat_sire_map)
 
     # sire_bloodline をカテゴリ型に
     df["sire_bloodline"]          = df["sire_bloodline"].astype("category")
@@ -867,9 +933,8 @@ def calculate_sire_features(df: pd.DataFrame) -> pd.DataFrame:
 
         work_sorted = work.sort_values(["sire_id", "race_id"])
         rides = work_sorted.groupby("sire_id").cumcount()
-        wins  = work_sorted.groupby("sire_id")["is_win"].transform(
-            lambda x: x.shift(1).fillna(0).cumsum()
-        )
+        _sh  = work_sorted.groupby("sire_id")["is_win"].shift(1).fillna(0)
+        wins = _sh.groupby(work_sorted["sire_id"]).cumsum()
         result = (wins + C * global_mean) / (rides + C)
         df["sire_win_rate_expanding"] = pd.Series(result.values, index=work_sorted.index).reindex(df.index)
     else:

@@ -13,10 +13,15 @@ Phase 2: Optuna TPE（Bayesian最適化）
 
 速度目安:
   Phase1: 約15〜25分（候補数×追加ラウンド数に依存）
-  Phase2: 約60〜90分（300試行 × ~15秒/試行）
+  Phase2: 約45〜60分（60試行 × ~15秒/試行 × n_jobs=2）
+
+kill安全機能:
+  Phase2 新ベスト発見時に logs/combo_best_so_far.json へ即時保存。
+  途中kill後も cat logs/combo_best_so_far.json で最良結果を確認可能。
 """
 import sys
 import os
+from pathlib import Path
 import numpy as np
 import lightgbm as lgb
 from lightgbm.callback import early_stopping, log_evaluation
@@ -41,19 +46,11 @@ FIXED_FEATURES = FEATURE_COLS
 #   avg_time_gap_normalized, race_last3f_zscore, horse_fast_close_rank_ratio, horse_slow_close_rank_ratio
 #   horse_venue_win_rate, horse_venue_win_rate_relative（combo_remaining で Round1 改善なし）
 NEW_CANDIDATES = [
-    # combo search（20260516）で非採用（Phase1 Round1 改善なし: 85.70% <= 88.58%）
-    # "popularity_rank_diff",   # 人気 vs 実着順の乖離（expanding平均）
-    # "horse_number_ratio",     # 相対馬番（horse_number / field_size）
-    # "horse_weight_relative",  # レース内馬体重偏差
-    # 新候補（lap_times / corner_positions / owner_id 由来）
-    "owner_win_rate_expanding",
-    "owner_win_rate_expanding_relative",
-    "horse_uneven_pace_rank_ratio",
-    "horse_crowded_front_rank_ratio",
-    # 新候補（margin 由来）
-    "prev_winning_margin_expanding",
-    "prev_margin_ahead_expanding",
-    "prev_margin_from_winner_expanding",
+    # combo search（20260516）: keibalab 血統由来
+    "sire_bloodline",
+    "maternal_sire_bloodline",
+    "sire_win_rate_expanding",
+    "sire_win_rate_expanding_relative",
 ]
 
 CANDIDATE_FEATURES = ALL_CANDIDATE_COLS
@@ -213,8 +210,19 @@ def sequential_forward_selection(train_df, unseen_df, available, n_seeds=5, inne
 # Phase 2: Optuna TPE（Bayesian最適化）
 # ---------------------------------------------------------------------------
 
+BEST_RESULT_PATH = Path(__file__).parent.parent.parent / "logs" / "combo_best_so_far.json"
+
+
+def _save_best(result: dict):
+    """新ベスト発見時にJSONへ即時保存（kill後も参照可能）"""
+    import json, datetime
+    result["saved_at"] = datetime.datetime.now().isoformat()
+    BEST_RESULT_PATH.parent.mkdir(parents=True, exist_ok=True)
+    BEST_RESULT_PATH.write_text(json.dumps(result, ensure_ascii=False, indent=2))
+
+
 def run_optuna_search(train_df, unseen_df, available, warm_start_features,
-                      outer_trials=300, n_seeds=10, inner_optuna=30, fixed=None,
+                      outer_trials=60, n_seeds=10, inner_optuna=30, fixed=None,
                       phase2_jobs=2):
     """
     Optuna TPE で特徴量の包含/除外を最適化。
@@ -222,12 +230,16 @@ def run_optuna_search(train_df, unseen_df, available, warm_start_features,
     warm_start_features を最初の試行としてキューに投入する。
 
     試行数は候補数に応じて自動調整: min(outer_trials, 5 * 2^N)
-    候補4個 → 80試行、候補7個 → 300試行（上限）
+    候補4個 → 80試行、候補6個 → 60試行（上限）
     phase2_jobs: Optuna の並列試行数（TPEは逐次が理想だが少数なら効果あり）
+    新ベスト発見時は logs/combo_best_so_far.json に即時保存 → kill後も確認可能
     """
     fixed = list(fixed) if fixed else []
-    effective_trials = min(outer_trials, max(30, 5 * (2 ** len(available))))
+    # 唯一の組み合わせ数を上限にする（重複試行を避ける）
+    max_unique = 2 ** len(available)
+    effective_trials = min(outer_trials, max(30, 5 * max_unique), max_unique)
     trial_results = []
+    eval_cache: dict = {}  # frozenset(features) → (mean_roi, std_roi)
     lock = __import__("threading").Lock()
 
     def objective(trial):
@@ -236,16 +248,32 @@ def run_optuna_search(train_df, unseen_df, available, warm_start_features,
         if len(features) < 5:
             return 0.0
 
-        mean_roi, std_roi = evaluate_combo(train_df, unseen_df, features, n_seeds, inner_optuna)
+        cache_key = frozenset(features)
+        with lock:
+            if cache_key in eval_cache:
+                mean_roi, std_roi = eval_cache[cache_key]
+                cached = True
+            else:
+                cached = False
+
+        if not cached:
+            mean_roi, std_roi = evaluate_combo(train_df, unseen_df, features, n_seeds, inner_optuna)
+            with lock:
+                eval_cache[cache_key] = (mean_roi, std_roi)
 
         with lock:
             is_best = not trial_results or mean_roi > max(r['roi'] for r in trial_results)
             marker = " ★ 新ベスト" if is_best else ""
+            cached_marker = " (cached)" if cached else ""
             print(
                 f"  [Trial {trial.number+1:>3}/{effective_trials}] "
                 f"ROI={mean_roi:.2f}% ± {std_roi:.2f}%  "
-                f"特徴量={len(features)}{marker}"
+                f"特徴量={len(features)}{marker}{cached_marker}"
             )
+            if is_best:
+                entry = {'trial': trial.number + 1, 'features': features[:], 'roi': mean_roi, 'std': std_roi}
+                _save_best(entry)
+                print(f"    → {features}")
             trial_results.append({'trial': trial.number + 1, 'features': features[:], 'roi': mean_roi, 'std': std_roi})
 
         return mean_roi
@@ -273,7 +301,7 @@ def run_optuna_search(train_df, unseen_df, available, warm_start_features,
 def main(
     phase1_seeds=5,
     phase1_inner=20,
-    phase2_trials=300,
+    phase2_trials=60,
     phase2_seeds=10,
     phase2_inner=30,
     phase2_jobs=2,
@@ -343,7 +371,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="全候補特徴量の組み合わせ最適化（2段階ハイブリッド探索）")
     parser.add_argument("--phase1-seeds",  type=int, default=5,   help="Phase1のシード数")
     parser.add_argument("--phase1-inner",  type=int, default=20,  help="Phase1の内部Optuna試行数")
-    parser.add_argument("--phase2-trials", type=int, default=300, help="Phase2のOuter試行数")
+    parser.add_argument("--phase2-trials", type=int, default=60,  help="Phase2のOuter試行数")
     parser.add_argument("--phase2-seeds",  type=int, default=10,  help="Phase2のシード数")
     parser.add_argument("--phase2-inner",  type=int, default=30,  help="Phase2の内部Optuna試行数")
     parser.add_argument("--phase2-jobs",   type=int, default=2,   help="Phase2のOptuna並列試行数")

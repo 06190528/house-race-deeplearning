@@ -24,6 +24,7 @@ from analytical_aI.data.feature_engineering import (
     calculate_front_runner_features,
     calculate_margin_features,
     calculate_sire_features,
+    calculate_speed_index,
     # calculate_popularity_rank_diff,  # combo search 非採用（20260516）
 )
 
@@ -57,8 +58,12 @@ FEATURE_COLS = [
     "jockey_win_rate_expanding_relative",
     "popularity_change",
     "venue_code",
-    "rank_trend_5",                      # 今回追加: 成績トレンド（+1.79%）
-    "horse_fast_pace_rank_ratio",        # 今回追加: 速いペース時の着順（+1.31%）
+    "rank_trend_5",                      # 追加（20260516）: 成績トレンド
+    "horse_fast_pace_rank_ratio",        # 追加（20260516）: 速いペース時の着順
+    "owner_win_rate_expanding",          # 追加（20260516）: 馬主勝率 ROI 88.58%→90.19%
+    "horse_crowded_front_rank_ratio",    # 追加（20260516）: 先行馬多い時の着順
+    "sire_win_rate_expanding_relative",  # 追加（20260517）: 父馬産駒勝率（相対） ROI 94.06%→96.21%
+    "sire_win_rate_expanding",           # 追加（20260517）: 父馬産駒勝率
 ]
 
 # ---------------------------------------------------------------------------
@@ -81,52 +86,56 @@ ALL_CANDIDATE_COLS = [
     "jockey_win_rate_expanding_relative",
     # PCI (2)
     "past_pci", "past_rpci",
-    # 新候補 (7) ← combo search 20260515 対象（venue_code/popularity_change は採用済み）
-    "trainer_win_rate_expanding",
-    "trainer_win_rate_expanding_relative",
-    "running_style_score",
+    # combo search 20260515 不採用（venue_code/popularity_change は採用済み）
+    # "trainer_win_rate_expanding",
+    # "trainer_win_rate_expanding_relative",
+    # "running_style_score",
+    # "prev_popularity",
+    # "jockey_trainer_win_rate",
     "venue_code",
-    "prev_popularity",
     "popularity_change",
-    "jockey_trainer_win_rate",
-    # 新候補 (5) ← combo search 20260516 対象（不採用）
-    "prev_rank",
-    "horse_win_rate_expanding",
-    "horse_win_rate_expanding_relative",
-    "jockey_venue_win_rate",
-    "jockey_venue_win_rate_relative",
-    # 新候補 (4) ← combo search 次回対象
-    "rank_trend_5",
-    "race_pace_zscore",
-    "horse_fast_pace_rank_ratio",
-    "horse_slow_pace_rank_ratio",
-    "horse_pace_sensitivity",
-    # 新候補 (6) ← combo search 次次回対象（タイム差・後半ペース・馬場所別勝率）
-    "avg_time_gap_normalized",
-    "race_last3f_zscore",
-    "horse_fast_close_rank_ratio",
-    "horse_slow_close_rank_ratio",
-    "horse_venue_win_rate",
-    "horse_venue_win_rate_relative",
-    "frame_number",
+    # combo search 20260516 不採用（Phase1 Round1 改善なし: 85.70% <= 88.58%）
+    # "prev_rank",
+    # "horse_win_rate_expanding",
+    # "horse_win_rate_expanding_relative",
+    # "jockey_venue_win_rate",
+    # "jockey_venue_win_rate_relative",
+    # combo search 20260516夜 対象 → rank_trend_5/horse_fast_pace_rank_ratio 採用、残り不採用
+    "rank_trend_5",                     # 採用
+    "horse_fast_pace_rank_ratio",       # 採用
+    # "race_pace_zscore",               # 不採用
+    # "horse_slow_pace_rank_ratio",     # 不採用
+    # "horse_pace_sensitivity",         # 不採用
+    # combo search 次次回 不採用（avg_time_gap〜frame_number 全7件）
+    # "avg_time_gap_normalized",
+    # "race_last3f_zscore",
+    # "horse_fast_close_rank_ratio",
+    # "horse_slow_close_rank_ratio",
+    # "horse_venue_win_rate",
+    # "horse_venue_win_rate_relative",
+    # "frame_number",
     # 以下は combo search（20260516）で非採用（Phase1 Round1 改善なし: 85.70% <= 88.58%）
-    # "popularity_rank_diff",   # 人気 vs 実着順の乖離（expanding平均）
-    # "horse_number_ratio",     # 相対馬番（horse_number / field_size）
-    # "horse_weight_relative",  # レース内馬体重偏差
-    # 新候補 ← combo search 次次次回対象（lap_times / corner_positions / owner_id 由来）
+    # "popularity_rank_diff",
+    # "horse_number_ratio",
+    # "horse_weight_relative",
+    # combo search 次次次回対象（owner/lap/front 由来） → 結果待ち
     "owner_win_rate_expanding",
     "owner_win_rate_expanding_relative",
-    "horse_uneven_pace_rank_ratio",
+    # "horse_uneven_pace_rank_ratio",   # データ未収録のため除外
     "horse_crowded_front_rank_ratio",
-    # 新候補 ← combo search 次次次次回対象（margin 由来）
+    # combo search 次次次次回対象（margin 由来）
     "prev_winning_margin_expanding",
     "prev_margin_ahead_expanding",
     "prev_margin_from_winner_expanding",
-    # 新候補 ← combo search 次次次次次回対象（keibalab 血統由来）
+    # combo search 次次次次次回対象（keibalab 血統由来）← scraping中
     "sire_bloodline",
     "maternal_sire_bloodline",
     "sire_win_rate_expanding",
     "sire_win_rate_expanding_relative",
+    # combo search 次回対象（スピード指数）← speed_index は当レース走破タイム使用のためリーク・除外
+    # "speed_index",
+    "prev_speed_index_expanding",
+    "prev_speed_index_expanding_relative",
 ]
 
 
@@ -261,8 +270,11 @@ def preprocess_data(raw_data: list[dict]) -> tuple[pd.DataFrame, list[int]]:
     #     df["horse_weight"] - df.groupby("race_id")["horse_weight"].transform("mean")
     # )
 
-    # 会場コード（race_idの4-5文字目）
+    # 会場コード（race_idの4-5文字目）← speed_index が venue_code を使うためこの後に置く
     df["venue_code"] = df["race_id"].astype(str).str[4:6].astype("category")
+
+    # スピード指数（venue_code が必要なためここで計算）
+    df = calculate_speed_index(df)
 
     df["jockey_win_rate_relative"] = (
         df["jockey_win_rate"] - df.groupby("race_id")["jockey_win_rate"].transform("mean")

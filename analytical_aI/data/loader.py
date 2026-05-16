@@ -1,8 +1,60 @@
 import os
 import json
+import hashlib
+import pickle
+from pathlib import Path
 import pandas as pd
 
 from .preprocessor import preprocess_data
+
+_CACHE_DIR = Path(__file__).parent.parent.parent / "data" / "cache"
+_CACHE_FILE = _CACHE_DIR / "preprocessed.pkl"
+_THIS_DIR   = Path(__file__).parent
+
+
+def _cache_key(data_path: str) -> str:
+    """前処理コード + データ状態のハッシュ。いずれかが変わるとキャッシュ無効化。"""
+    h = hashlib.md5()
+    # feature engineering / preprocessor のコードハッシュ
+    for fname in ("preprocessor.py", "feature_engineering.py"):
+        p = _THIS_DIR / fname
+        if p.exists():
+            h.update(p.read_bytes())
+    # racedata の最新ファイルのタイムスタンプ
+    try:
+        mtimes = [os.path.getmtime(os.path.join(data_path, f))
+                  for f in os.listdir(data_path) if f.endswith(".json")]
+        h.update(str(max(mtimes)).encode())
+    except Exception:
+        pass
+    # 血統データのタイムスタンプ（統合済みを優先、なければ個別）
+    for pedigree in [
+        _THIS_DIR.parent.parent / "functions/scrape/pedigree.json",
+        _THIS_DIR.parent.parent / "functions/scrape/keibalab/pedigree.json",
+    ]:
+        if pedigree.exists():
+            h.update(str(pedigree.stat().st_mtime).encode())
+            break
+    return h.hexdigest()
+
+
+def _load_cache(data_path: str):
+    if not _CACHE_FILE.exists():
+        return None, None
+    try:
+        with open(_CACHE_FILE, "rb") as f:
+            cached = pickle.load(f)
+        if cached.get("key") == _cache_key(data_path):
+            return cached["df"], cached["key"]
+    except Exception:
+        pass
+    return None, None
+
+
+def _save_cache(df: pd.DataFrame, data_path: str, key: str):
+    _CACHE_DIR.mkdir(parents=True, exist_ok=True)
+    with open(_CACHE_FILE, "wb") as f:
+        pickle.dump({"key": key, "df": df}, f, protocol=5)
 
 
 def load_and_process_race_data(data_path: str) -> list[dict]:
@@ -62,15 +114,27 @@ def load_and_process_race_data(data_path: str) -> list[dict]:
     return all_horse_data
 
 
-def load_and_preprocess_data(data_path: str) -> tuple[pd.DataFrame, list[int]]:
-    """データ読み込みから前処理まで一括で行う。"""
-    raw_data = load_and_process_race_data(data_path)
+def load_and_preprocess_data(data_path: str, use_cache: bool = True) -> tuple[pd.DataFrame, list[int]]:
+    """データ読み込みから前処理まで一括で行う。キャッシュがあれば再利用。"""
+    if use_cache:
+        cached_df, key = _load_cache(data_path)
+        if cached_df is not None:
+            print(f"✅ キャッシュから読み込み（前処理スキップ）: {len(cached_df)} 件")
+            group_data = cached_df.groupby("race_id", sort=False).size().tolist()
+            return cached_df, group_data
 
+    raw_data = load_and_process_race_data(data_path)
     if not raw_data:
         print("生データが見つからなかったため、空のDataFrameを返します。")
         return pd.DataFrame(), []
 
     df, group_data = preprocess_data(raw_data)
+
+    if use_cache:
+        key = _cache_key(data_path)
+        _save_cache(df, data_path, key)
+        print(f"💾 前処理キャッシュを保存: {_CACHE_FILE}")
+
     return df, group_data
 
 
