@@ -725,3 +725,88 @@ def calculate_front_runner_features(df: pd.DataFrame) -> pd.DataFrame:
     result = work_sorted.groupby("horse_id", group_keys=False).apply(_front_stats)
     df["horse_crowded_front_rank_ratio"] = result.reindex(df.index)
     return df
+
+
+# ---------------------------------------------------------------------------
+# margin（着差）特徴量
+# ---------------------------------------------------------------------------
+
+def _margin_to_lengths(val) -> float:
+    """着差テキストを馬身数（float）に変換する。1着はNaN。"""
+    if val is None or (isinstance(val, float) and np.isnan(val)):
+        return np.nan
+    s = str(val).strip()
+    table = {"ハナ": 0.1, "アタマ": 0.2, "クビ": 0.3, "大": 10.0}
+    if s in table:
+        return table[s]
+    # "2.1/2" → 2 + 1/2 = 2.5, "1.1/4" → 1.25, "1/2" → 0.5 など
+    try:
+        if "." in s and "/" in s:
+            int_part, frac = s.split(".")
+            num, den = frac.split("/")
+            return float(int_part) + float(num) / float(den)
+        elif "/" in s:
+            num, den = s.split("/")
+            return float(num) / float(den)
+        else:
+            return float(s)
+    except Exception:
+        return np.nan
+
+
+def calculate_margin_features(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    margin（着差）フィールドから3つの特徴量を算出する。
+
+    - prev_winning_margin_expanding : 過去に1着を取ったレースの着差（2着との差）の
+      expanding 平均。勝ち馬としての支配力を表す。shift(1)でリーク防止。
+    - prev_margin_ahead_expanding   : 直前着順の馬との着差の expanding 平均。
+      接戦度・安定性を表す。
+    - prev_margin_from_winner_expanding: レース内の1着からの累積着差の expanding 平均。
+      prev_time_diff の馬身版。
+    """
+    if "margin" not in df.columns:
+        return df
+
+    work = df[["horse_id", "race_id", "rank", "margin"]].copy()
+    work["rank"] = pd.to_numeric(work["rank"], errors="coerce")
+    work["margin_lengths"] = work["margin"].apply(_margin_to_lengths)
+
+    # 1着からの累積着差を計算（レース内で rank=1 から順に累積）
+    work_sorted_race = work.sort_values(["race_id", "rank"])
+    work_sorted_race["margin_from_winner"] = work_sorted_race.groupby("race_id")["margin_lengths"].cumsum()
+    # rank=1 は0
+    work_sorted_race["margin_from_winner"] = work_sorted_race["margin_from_winner"].where(
+        work_sorted_race["rank"] > 1, 0.0
+    )
+    work["margin_from_winner"] = work_sorted_race["margin_from_winner"].reindex(work.index)
+
+    # 勝ち馬の着差: rank=2 の margin_lengths をそのレースのrank=1馬に付与
+    race_winning_margin = (
+        work_sorted_race[work_sorted_race["rank"] == 2]
+        .set_index("race_id")["margin_lengths"]
+    )
+    work["winning_margin"] = np.where(
+        work["rank"] == 1,
+        work["race_id"].map(race_winning_margin),
+        np.nan,
+    )
+
+    # 直前着順との差 = margin_lengths そのまま（rank=1 は NaN）
+    work["margin_ahead"] = np.where(work["rank"] > 1, work["margin_lengths"], np.nan)
+
+    # horse_id × race_id でソートして expanding 統計を計算
+    work_sorted = work.sort_values(["horse_id", "race_id"])
+
+    def _expanding_mean_shifted(series):
+        return series.shift(1).expanding().mean()
+
+    for col, out_col in [
+        ("winning_margin",    "prev_winning_margin_expanding"),
+        ("margin_ahead",      "prev_margin_ahead_expanding"),
+        ("margin_from_winner","prev_margin_from_winner_expanding"),
+    ]:
+        result = work_sorted.groupby("horse_id")[col].transform(_expanding_mean_shifted)
+        df[out_col] = pd.Series(result.values, index=work_sorted.index).reindex(df.index)
+
+    return df

@@ -22,6 +22,7 @@ from analytical_aI.data.feature_engineering import (
     calculate_owner_win_rate,
     calculate_lap_features,
     calculate_front_runner_features,
+    calculate_margin_features,
     # calculate_popularity_rank_diff,  # combo search 非採用（20260516）
 )
 
@@ -115,6 +116,10 @@ ALL_CANDIDATE_COLS = [
     "owner_win_rate_expanding_relative",
     "horse_uneven_pace_rank_ratio",
     "horse_crowded_front_rank_ratio",
+    # 新候補 ← combo search 次次次次回対象（margin 由来）
+    "prev_winning_margin_expanding",
+    "prev_margin_ahead_expanding",
+    "prev_margin_from_winner_expanding",
 ]
 
 
@@ -235,6 +240,9 @@ def preprocess_data(raw_data: list[dict]) -> tuple[pd.DataFrame, list[int]]:
 
     # コーナー展開特徴量（逃げ・先行馬数）
     df = calculate_front_runner_features(df)
+
+    # margin（着差）由来特徴量
+    df = calculate_margin_features(df)
 
     # 以下は combo search（20260516）で非採用のため無効化
     # df["popularity_rank_diff"] = calculate_popularity_rank_diff(df)

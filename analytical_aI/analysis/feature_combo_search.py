@@ -50,6 +50,10 @@ NEW_CANDIDATES = [
     "owner_win_rate_expanding_relative",
     "horse_uneven_pace_rank_ratio",
     "horse_crowded_front_rank_ratio",
+    # 新候補（margin 由来）
+    "prev_winning_margin_expanding",
+    "prev_margin_ahead_expanding",
+    "prev_margin_from_winner_expanding",
 ]
 
 CANDIDATE_FEATURES = ALL_CANDIDATE_COLS
