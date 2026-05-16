@@ -24,6 +24,30 @@ def softmax(x):
     return e_x / e_x.sum()
 
 
+def calculate_roi_kelly(df, win_rate_threshold, min_kelly, race_budget=100):
+    """Kelly criterion ベッティング。
+    kelly_f = (odds * p - 1) / (odds - 1)  → エッジに比例した賭け額配分。
+    """
+    df = df.copy()
+    df['kelly_f'] = ((df['odds'] * df['predicted_win_rate'] - 1) / (df['odds'] - 1)).clip(lower=0)
+    mask = (df['kelly_f'] > min_kelly) & (df['predicted_win_rate'] > win_rate_threshold)
+    value_bets = df[mask].copy()
+    if value_bets.empty:
+        return 0.0, 0
+    kelly_sums = value_bets.groupby('race_id')['kelly_f'].transform('sum')
+    value_bets['bet_amount'] = race_budget * (value_bets['kelly_f'] / kelly_sums)
+    value_bets['return'] = np.where(
+        value_bets['label'] == 3,
+        value_bets['bet_amount'] * value_bets['odds'],
+        0.0
+    )
+    bet_races = value_bets['race_id'].nunique()
+    total_investment = bet_races * race_budget
+    total_return = value_bets['return'].sum()
+    roi = (total_return / total_investment) * 100 if total_investment > 0 else 0.0
+    return roi, bet_races
+
+
 def calculate_roi(df, bet_threshold, win_rate_threshold, race_budget=100):
     mask = (df['expected_value'] > bet_threshold) & (df['predicted_win_rate'] > win_rate_threshold)
     value_bets = df[mask].copy()
@@ -95,19 +119,19 @@ def run_trial(trial_idx, train_df, unseen_df, available_features, seed):
     study   = optuna.create_study(direction="maximize", sampler=sampler)
 
     def objective(trial):
-        bet_threshold      = trial.suggest_float("bet_threshold", 1.1, 2.0)
         win_rate_threshold = trial.suggest_float("win_rate_threshold", 0.07, 0.20)
-        roi, bet_races = calculate_roi(df_optuna, bet_threshold, win_rate_threshold)
+        min_kelly          = trial.suggest_float("min_kelly", 0.0, 0.3)
+        roi, bet_races = calculate_roi_kelly(df_optuna, win_rate_threshold, min_kelly)
         if bet_races < total_races * 0.25:
             return 0.0
         return roi
 
     study.optimize(objective, n_trials=500)
 
-    roi, bet_races = calculate_roi(
+    roi, bet_races = calculate_roi_kelly(
         df_test,
-        study.best_params['bet_threshold'],
         study.best_params['win_rate_threshold'],
+        study.best_params['min_kelly'],
     )
     test_races = df_test['race_id'].nunique()
     participation = bet_races / test_races * 100 if test_races > 0 else 0.0
