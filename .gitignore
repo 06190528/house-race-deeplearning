@@ -27,5 +27,6 @@ data/__pycache__/
 # Memos (local research notes)
 memos/
 
-# nohup output files
+# nohup output files / run logs
 *.out
+logs/
