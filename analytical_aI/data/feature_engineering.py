@@ -1,5 +1,9 @@
+import json
 import pandas as pd
 import numpy as np
+from pathlib import Path
+
+PEDIGREE_PATH = Path(__file__).parent.parent.parent / "functions/scrape/keibalab/pedigree.json"
 
 
 def calculate_avg_time_gap(df: pd.DataFrame) -> pd.Series:
@@ -809,5 +813,74 @@ def calculate_margin_features(df: pd.DataFrame) -> pd.DataFrame:
     ]:
         result = work_sorted.groupby("horse_id")[col].transform(_expanding_mean_shifted)
         df[out_col] = pd.Series(result.values, index=work_sorted.index).reindex(df.index)
+
+    return df
+
+
+# ---------------------------------------------------------------------------
+# 血統特徴量（競馬ラボ pedigree.json 由来）
+# ---------------------------------------------------------------------------
+
+def _load_pedigree() -> dict:
+    if not PEDIGREE_PATH.exists():
+        return {}
+    with open(PEDIGREE_PATH, encoding="utf-8") as f:
+        return json.load(f)
+
+
+def calculate_sire_features(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    pedigree.json から血統情報を結合し、以下の特徴量を計算する。
+
+    静的特徴量（リークなし）:
+      - sire_bloodline       : 父系統カテゴリ（Roberto系, Mr. Prospector系 etc.）
+      - maternal_sire_bloodline: 母父系統カテゴリ
+
+    動的特徴量（expanding + shift(1) でリーク防止）:
+      - sire_win_rate_expanding          : 父馬産駒の通算勝率
+      - sire_win_rate_expanding_relative : レース内相対値
+    """
+    pedigree = _load_pedigree()
+    if not pedigree or "horse_id" not in df.columns:
+        df["sire_bloodline"]                 = np.nan
+        df["maternal_sire_bloodline"]        = np.nan
+        df["sire_win_rate_expanding"]        = np.nan
+        df["sire_win_rate_expanding_relative"] = np.nan
+        return df
+
+    # horse_id → sire_id, bloodlines を対応付け
+    horse_ids = df["horse_id"].astype(str)
+    df["sire_id"]               = horse_ids.map(lambda h: pedigree.get(h, {}).get("sire_id"))
+    df["sire_bloodline"]        = horse_ids.map(lambda h: pedigree.get(h, {}).get("sire_bloodline"))
+    df["maternal_sire_bloodline"] = horse_ids.map(lambda h: pedigree.get(h, {}).get("maternal_sire_bloodline"))
+
+    # sire_bloodline をカテゴリ型に
+    df["sire_bloodline"]          = df["sire_bloodline"].astype("category")
+    df["maternal_sire_bloodline"] = df["maternal_sire_bloodline"].astype("category")
+
+    # 父馬産駒の expanding 勝率（sire_id × race_id の時系列）
+    if df["sire_id"].notna().sum() > 0:
+        C = 3.0
+        work = df[["sire_id", "race_id", "rank"]].copy()
+        work["is_win"] = np.where(work["rank"].notna(), (work["rank"] == 1).astype(float), np.nan)
+        global_mean = work["is_win"].mean()
+
+        work_sorted = work.sort_values(["sire_id", "race_id"])
+        rides = work_sorted.groupby("sire_id").cumcount()
+        wins  = work_sorted.groupby("sire_id")["is_win"].transform(
+            lambda x: x.shift(1).fillna(0).cumsum()
+        )
+        result = (wins + C * global_mean) / (rides + C)
+        df["sire_win_rate_expanding"] = pd.Series(result.values, index=work_sorted.index).reindex(df.index)
+    else:
+        df["sire_win_rate_expanding"] = np.nan
+
+    df["sire_win_rate_expanding_relative"] = (
+        df["sire_win_rate_expanding"]
+        - df.groupby("race_id")["sire_win_rate_expanding"].transform("mean")
+    )
+
+    # sire_id は中間計算用なので削除
+    df.drop(columns=["sire_id"], inplace=True)
 
     return df

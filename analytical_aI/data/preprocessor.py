@@ -23,6 +23,7 @@ from analytical_aI.data.feature_engineering import (
     calculate_lap_features,
     calculate_front_runner_features,
     calculate_margin_features,
+    calculate_sire_features,
     # calculate_popularity_rank_diff,  # combo search 非採用（20260516）
 )
 
@@ -30,7 +31,8 @@ from analytical_aI.data.feature_engineering import (
 # ---------------------------------------------------------------------------
 # カテゴリ変数カラム定義（LightGBMが category 型を直接扱うため One-Hot 不要）
 # ---------------------------------------------------------------------------
-CAT_COLS = ["sex", "track_type", "track_condition", "weather", "direction", "venue_code"]
+CAT_COLS = ["sex", "track_type", "track_condition", "weather", "direction", "venue_code",
+            "sire_bloodline", "maternal_sire_bloodline"]
 
 # ---------------------------------------------------------------------------
 # 学習に使う特徴量（winOdds / popularity は除外 ― バックテスト時のみ使用）
@@ -120,6 +122,11 @@ ALL_CANDIDATE_COLS = [
     "prev_winning_margin_expanding",
     "prev_margin_ahead_expanding",
     "prev_margin_from_winner_expanding",
+    # 新候補 ← combo search 次次次次次回対象（keibalab 血統由来）
+    "sire_bloodline",
+    "maternal_sire_bloodline",
+    "sire_win_rate_expanding",
+    "sire_win_rate_expanding_relative",
 ]
 
 
@@ -243,6 +250,9 @@ def preprocess_data(raw_data: list[dict]) -> tuple[pd.DataFrame, list[int]]:
 
     # margin（着差）由来特徴量
     df = calculate_margin_features(df)
+
+    # 血統特徴量（keibalab pedigree.json 由来）
+    df = calculate_sire_features(df)
 
     # 以下は combo search（20260516）で非採用のため無効化
     # df["popularity_rank_diff"] = calculate_popularity_rank_diff(df)
