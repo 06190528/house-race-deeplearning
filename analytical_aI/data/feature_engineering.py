@@ -1094,3 +1094,254 @@ def calculate_sire_track_type_win_rate(df: pd.DataFrame) -> pd.DataFrame:
     )
 
     return df
+
+
+def calculate_jockey_changed(df: pd.DataFrame) -> pd.Series:
+    """
+    前走から騎手が変わったか（1=乗り替わり、0=継続、NaN=初出走）。
+    乗り替わりは陣営の意図を反映する重要シグナル。
+    """
+    if "jockey_id" not in df.columns or "horse_id" not in df.columns:
+        return pd.Series(np.nan, index=df.index)
+    work = df[["horse_id", "race_id", "jockey_id"]].copy()
+    work_sorted = work.sort_values(["horse_id", "race_id"])
+    prev_jockey = work_sorted.groupby("horse_id")["jockey_id"].shift(1)
+    changed = (work_sorted["jockey_id"] != prev_jockey).astype(float)
+    changed[prev_jockey.isna()] = np.nan
+    return pd.Series(changed.values, index=work_sorted.index).reindex(df.index)
+
+
+def calculate_horse_place_rate(df: pd.DataFrame) -> pd.Series:
+    """
+    馬の複勝率（3着以内率）expanding 平均（ベイズ平滑化）。
+    勝率とは別の粘り強さ・安定性指標。
+    """
+    if "horse_id" not in df.columns or "rank" not in df.columns:
+        return pd.Series(np.nan, index=df.index)
+    C = 5.0
+    work = df[["horse_id", "race_id", "rank"]].copy()
+    work["rank"]     = pd.to_numeric(work["rank"], errors="coerce")
+    work["is_place"] = np.where(work["rank"].notna(), (work["rank"] <= 3).astype(float), np.nan)
+    global_mean      = work["is_place"].mean()
+    work_sorted      = work.sort_values(["horse_id", "race_id"])
+    rides = work_sorted.groupby("horse_id").cumcount()
+    _sh   = work_sorted.groupby("horse_id")["is_place"].shift(1).fillna(0)
+    places = _sh.groupby(work_sorted["horse_id"]).cumsum()
+    result = (places + C * global_mean) / (rides + C)
+    return pd.Series(result.values, index=work_sorted.index).reindex(df.index)
+
+
+def calculate_corner_chase(df: pd.DataFrame) -> pd.Series:
+    """
+    4コーナー（最終コーナー）通過順位 - 最終着順 の expanding 平均。
+    正の値 → 差し・追い込み力が高い（来た馬）
+    負の値 → 逃げ・先行が失速気味
+    """
+    if "corner_passing" not in df.columns or "horse_id" not in df.columns:
+        return pd.Series(np.nan, index=df.index)
+    work = df[["horse_id", "race_id", "corner_passing", "rank"]].copy()
+    work["rank"] = pd.to_numeric(work["rank"], errors="coerce")
+
+    def last_corner(cp):
+        if isinstance(cp, list) and len(cp) > 0:
+            try:
+                return float(cp[-1])
+            except Exception:
+                return np.nan
+        return np.nan
+
+    work["last_corner"] = work["corner_passing"].apply(last_corner)
+    work["chase"] = work["last_corner"] - work["rank"]
+    work_sorted   = work.sort_values(["horse_id", "race_id"])
+    result = work_sorted.groupby("horse_id")["chase"].transform(
+        lambda x: x.shift(1).expanding().mean()
+    )
+    return pd.Series(result.values, index=work_sorted.index).reindex(df.index)
+
+
+def calculate_prev_odds_expanding(df: pd.DataFrame) -> pd.Series:
+    """
+    前走単勝オッズの expanding 平均。
+    過去の市場評価の蓄積値。高い→常に人気薄、低い→安定した人気。
+    """
+    if "odds" not in df.columns or "horse_id" not in df.columns:
+        return pd.Series(np.nan, index=df.index)
+    work = df[["horse_id", "race_id", "odds"]].copy()
+    work["odds"]    = pd.to_numeric(work["odds"], errors="coerce")
+    work_sorted     = work.sort_values(["horse_id", "race_id"])
+    result = work_sorted.groupby("horse_id")["odds"].transform(
+        lambda x: x.shift(1).expanding().mean()
+    )
+    return pd.Series(result.values, index=work_sorted.index).reindex(df.index)
+
+
+def calculate_frame_track_win_rate(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    枠番 × コース種別（芝/ダ）の expanding 勝率（ベイズ平滑化）。
+    内枠有利/外枠有利の芝・ダ別傾向を捉える。
+    """
+    required = ["frame_number", "track_type", "race_id", "rank"]
+    if not all(c in df.columns for c in required):
+        df["frame_track_win_rate"]          = np.nan
+        df["frame_track_win_rate_relative"] = np.nan
+        return df
+    C = 10.0
+    work = df[required].copy()
+    work["rank"]      = pd.to_numeric(work["rank"], errors="coerce")
+    work["frame_number"] = pd.to_numeric(work["frame_number"], errors="coerce")
+    work["is_win"]    = np.where(work["rank"].notna(), (work["rank"] == 1).astype(float), np.nan)
+    global_mean       = work["is_win"].mean()
+    work_sorted       = work.sort_values(["frame_number", "track_type", "race_id"])
+    rides = work_sorted.groupby(["frame_number", "track_type"]).cumcount()
+    _sh   = work_sorted.groupby(["frame_number", "track_type"])["is_win"].shift(1).fillna(0)
+    wins  = _sh.groupby([work_sorted["frame_number"], work_sorted["track_type"]]).cumsum()
+    result = (wins + C * global_mean) / (rides + C)
+    df["frame_track_win_rate"] = pd.Series(result.values, index=work_sorted.index).reindex(df.index)
+    df["frame_track_win_rate_relative"] = (
+        df["frame_track_win_rate"]
+        - df.groupby("race_id")["frame_track_win_rate"].transform("mean")
+    )
+    return df
+
+
+def calculate_horse_prize_expanding(df: pd.DataFrame) -> pd.Series:
+    """
+    馬の過去獲得賞金の expanding 平均（百万円単位）。
+    オッズとは独立した実績ベースの能力指標。
+    """
+    if "prize" not in df.columns or "horse_id" not in df.columns:
+        return pd.Series(np.nan, index=df.index)
+    work = df[["horse_id", "race_id", "prize"]].copy()
+    work["prize"]   = pd.to_numeric(work["prize"], errors="coerce")
+    work_sorted     = work.sort_values(["horse_id", "race_id"])
+    result = work_sorted.groupby("horse_id")["prize"].transform(
+        lambda x: x.shift(1).expanding().mean()
+    )
+    return pd.Series(result.values, index=work_sorted.index).reindex(df.index)
+
+
+def calculate_season_features(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    race_id の年内順位から季節性エンコーディング（sin/cos）を生成する。
+    race_id 先頭4文字を年とし、年内の race_id ソート順位（0〜1）を
+    正弦・余弦変換することで循環季節性を近似する。
+    （race_id は 会場コード+開催+日+レース番号 の順なので年内時系列とほぼ対応）
+    """
+    if "race_id" not in df.columns:
+        df["season_sin"] = np.nan
+        df["season_cos"] = np.nan
+        return df
+
+    race_str = df["race_id"].astype(str)
+    year = race_str.str[:4]
+
+    unique = pd.DataFrame({"race_id": df["race_id"], "year": year}).drop_duplicates()
+    unique = unique.sort_values(["year", "race_id"])
+    unique["_rank"] = unique.groupby("year").cumcount()
+    total = unique.groupby("year")["race_id"].transform("count")
+    unique["year_pos"] = unique["_rank"] / (total - 1).clip(lower=1)
+
+    mapping = unique.set_index("race_id")["year_pos"]
+    pos = df["race_id"].map(mapping).fillna(0.5)
+
+    df["season_sin"] = np.sin(2 * np.pi * pos)
+    df["season_cos"] = np.cos(2 * np.pi * pos)
+    return df
+
+
+def calculate_horse_career_count(df: pd.DataFrame) -> pd.Series:
+    """
+    馬のキャリア出走数（当該レース以前の累計出走数）。
+    初出走は 0、経験豊富な馬ほど大きい値。
+    """
+    if "horse_id" not in df.columns or "race_id" not in df.columns:
+        return pd.Series(0, index=df.index)
+    work = df[["horse_id", "race_id"]].copy()
+    work_sorted = work.sort_values(["horse_id", "race_id"])
+    result = work_sorted.groupby("horse_id").cumcount()
+    return pd.Series(result.values, index=work_sorted.index).reindex(df.index).fillna(0)
+
+
+def calculate_jockey_distance_win_rate(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    騎手×距離帯別（200m刻み）の expanding 勝率特徴量を追加する。
+
+    jockey_distance_win_rate:
+        騎手×距離帯別の expanding 勝率（ベイズ平滑化）。短距離/長距離での騎乗適性を捉える。
+    """
+    jockey_col = "jockey_id" if "jockey_id" in df.columns else "jockey"
+    required = [jockey_col, "race_id", "rank", "distance"]
+    if not all(c in df.columns for c in required):
+        df["jockey_distance_win_rate"] = np.nan
+        df["jockey_distance_win_rate_relative"] = np.nan
+        return df
+
+    C = 3.0
+    work = df[required].copy()
+    work["rank"]        = pd.to_numeric(work["rank"],     errors="coerce")
+    work["distance"]    = pd.to_numeric(work["distance"], errors="coerce")
+    work["dist_bucket"] = (work["distance"] // 200 * 200).astype("Int64")
+    work["is_win"]      = np.where(work["rank"].notna(), (work["rank"] == 1).astype(float), np.nan)
+    global_mean         = work["is_win"].mean()
+
+    work_sorted = work.sort_values([jockey_col, "dist_bucket", "race_id"])
+    rides = work_sorted.groupby([jockey_col, "dist_bucket"]).cumcount()
+    _sh   = work_sorted.groupby([jockey_col, "dist_bucket"])["is_win"].shift(1).fillna(0)
+    wins  = _sh.groupby([work_sorted[jockey_col], work_sorted["dist_bucket"]]).cumsum()
+    result = (wins + C * global_mean) / (rides + C)
+    df["jockey_distance_win_rate"] = pd.Series(result.values, index=work_sorted.index).reindex(df.index)
+    df["jockey_distance_win_rate_relative"] = (
+        df["jockey_distance_win_rate"]
+        - df.groupby("race_id")["jockey_distance_win_rate"].transform("mean")
+    )
+    return df
+
+
+def calculate_trainer_distance_win_rate(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    調教師×距離帯別（200m刻み）の expanding 勝率特徴量を追加する。
+
+    trainer_distance_win_rate:
+        調教師×距離帯別の expanding 勝率（ベイズ平滑化）。距離適性のある調教師を識別する。
+    """
+    trainer_col = "trainer_id" if "trainer_id" in df.columns else "trainer"
+    required = [trainer_col, "race_id", "rank", "distance"]
+    if not all(c in df.columns for c in required):
+        df["trainer_distance_win_rate"] = np.nan
+        df["trainer_distance_win_rate_relative"] = np.nan
+        return df
+
+    C = 3.0
+    work = df[required].copy()
+    work["rank"]        = pd.to_numeric(work["rank"],     errors="coerce")
+    work["distance"]    = pd.to_numeric(work["distance"], errors="coerce")
+    work["dist_bucket"] = (work["distance"] // 200 * 200).astype("Int64")
+    work["is_win"]      = np.where(work["rank"].notna(), (work["rank"] == 1).astype(float), np.nan)
+    global_mean         = work["is_win"].mean()
+
+    work_sorted = work.sort_values([trainer_col, "dist_bucket", "race_id"])
+    rides = work_sorted.groupby([trainer_col, "dist_bucket"]).cumcount()
+    _sh   = work_sorted.groupby([trainer_col, "dist_bucket"])["is_win"].shift(1).fillna(0)
+    wins  = _sh.groupby([work_sorted[trainer_col], work_sorted["dist_bucket"]]).cumsum()
+    result = (wins + C * global_mean) / (rides + C)
+    df["trainer_distance_win_rate"] = pd.Series(result.values, index=work_sorted.index).reindex(df.index)
+    df["trainer_distance_win_rate_relative"] = (
+        df["trainer_distance_win_rate"]
+        - df.groupby("race_id")["trainer_distance_win_rate"].transform("mean")
+    )
+    return df
+
+
+def calculate_prev_track_type_match(df: pd.DataFrame) -> pd.Series:
+    """
+    前走と今走のコース種別（芝/ダート）が一致するかのフラグ（1=一致, 0=不一致）。
+    初出走は NaN。芝→芝、ダ→ダの連続出走かどうかを表す。
+    """
+    if "horse_id" not in df.columns or "track_type" not in df.columns:
+        return pd.Series(np.nan, index=df.index)
+    work = df[["horse_id", "race_id", "track_type"]].copy()
+    work_sorted = work.sort_values(["horse_id", "race_id"])
+    prev_track = work_sorted.groupby("horse_id")["track_type"].shift(1)
+    match = (work_sorted["track_type"] == prev_track).astype(float)
+    match[prev_track.isna()] = np.nan
+    return pd.Series(match.values, index=work_sorted.index).reindex(df.index)

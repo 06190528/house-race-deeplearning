@@ -21,6 +21,9 @@ kill安全機能:
 """
 import sys
 import os
+import json
+import datetime
+import threading
 from pathlib import Path
 import numpy as np
 import lightgbm as lgb
@@ -47,19 +50,94 @@ FIXED_FEATURES = FEATURE_COLS
 #   horse_venue_win_rate, horse_venue_win_rate_relative（combo_remaining で Round1 改善なし）
 NEW_CANDIDATES = [
     # combo search（20260517）: 馬場状態・距離帯・騎手直近・血統×コース種別
-    "horse_track_condition_win_rate",
-    "horse_track_condition_win_rate_relative",
+    # ※ horse_track_condition_win_rate{,_relative} と horse_distance_win_rate_relative は
+    #   20260517 combo で採用済み → FEATURE_COLS に移動のためここから除外
     "trainer_track_condition_win_rate",
     "trainer_track_condition_win_rate_relative",
     "horse_distance_win_rate",
-    "horse_distance_win_rate_relative",
     "jockey_recent_win_rate",
     "jockey_recent_win_rate_relative",
     "sire_track_type_win_rate",
     "sire_track_type_win_rate_relative",
+    # 新規特徴量（20260517夜）
+    "jockey_changed",
+    "horse_place_rate_expanding",
+    "corner_chase_expanding",
+    "prev_odds_expanding",
+    "frame_track_win_rate",
+    "frame_track_win_rate_relative",
+    "horse_prize_expanding",
+    # 未検証・高優先度
+    "prev_speed_index_expanding",
+    "prev_speed_index_expanding_relative",
+    "prev_winning_margin_expanding",
+    "prev_margin_ahead_expanding",
+    "prev_margin_from_winner_expanding",
+    "past_pci",
+    "past_rpci",
+    "owner_win_rate_expanding_relative",
+    # 再検証（過去 combo search で不採用だったが再度確認）
+    "trainer_win_rate_expanding",
+    "trainer_win_rate_expanding_relative",
+    "jockey_venue_win_rate",
+    "jockey_venue_win_rate_relative",
+    # 新規特徴量（20260522）
+    "season_sin",
+    "season_cos",
+    "horse_career_count",
+    "jockey_distance_win_rate",
+    "jockey_distance_win_rate_relative",
+    "trainer_distance_win_rate",
+    "trainer_distance_win_rate_relative",
+    "pci_diff",
+    "pci_diff_relative",
+    "prev_track_type_match",
 ]
 
 CANDIDATE_FEATURES = ALL_CANDIDATE_COLS
+
+# ---------------------------------------------------------------------------
+# 評価結果の永続キャッシュ（JSONL）
+# ---------------------------------------------------------------------------
+RESULTS_LOG_PATH = Path(__file__).parent.parent.parent / "logs" / "combo_results.jsonl"
+
+_eval_cache: dict = {}   # frozenset(features) → (mean_roi, std_roi)
+_cache_lock = threading.Lock()
+
+
+def _load_eval_cache() -> int:
+    """起動時に JSONL から評価済み結果を読み込む。読み込んだ件数を返す。"""
+    if not RESULTS_LOG_PATH.exists():
+        return 0
+    count = 0
+    with open(RESULTS_LOG_PATH, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                entry = json.loads(line)
+                key = frozenset(entry["features"])
+                _eval_cache[key] = (entry["mean_roi"], entry["std_roi"])
+                count += 1
+            except (json.JSONDecodeError, KeyError):
+                pass
+    return count
+
+
+def _append_eval_result(features: list, mean_roi: float, std_roi: float):
+    """評価結果を JSONL に追記する（スレッドセーフ）。"""
+    entry = {
+        "features": sorted(features),
+        "mean_roi": round(mean_roi, 4),
+        "std_roi": round(std_roi, 4),
+        "n_features": len(features),
+        "saved_at": datetime.datetime.now().isoformat(),
+    }
+    RESULTS_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with _cache_lock:
+        with open(RESULTS_LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
 
 
 def softmax(x):
@@ -100,7 +178,7 @@ def run_single_seed(seed, train_df, unseen_df, features, inner_optuna_trials):
     model = lgb.LGBMRanker(
         objective="lambdarank", metric="ndcg", boosting_type="gbdt",
         n_estimators=1000, importance_type="gain", random_state=seed, n_jobs=1,
-        # evaluate.py と同一HP（20260517統一）
+        # hyperparameter_search（20260516）ベスト / evaluate.py と同一HP
         num_leaves=77, learning_rate=0.01947, min_child_samples=25,
         feature_fraction=0.5828, bagging_fraction=0.6519, bagging_freq=2,
         lambda_l1=0.6557, lambda_l2=0.4292,
@@ -150,7 +228,12 @@ def run_single_seed(seed, train_df, unseen_df, features, inner_optuna_trials):
 
 
 def evaluate_combo(train_df, unseen_df, features, n_seeds, inner_optuna):
-    """n_seeds を並列実行して平均ROIと標準偏差を返す。"""
+    """n_seeds を並列実行して平均ROIと標準偏差を返す。評価済みはキャッシュから即返却。"""
+    cache_key = frozenset(features)
+    with _cache_lock:
+        if cache_key in _eval_cache:
+            return _eval_cache[cache_key]
+
     seeds = [42 + i for i in range(n_seeds)]
     with ThreadPoolExecutor(max_workers=n_seeds) as executor:
         futures = {
@@ -158,7 +241,13 @@ def evaluate_combo(train_df, unseen_df, features, n_seeds, inner_optuna):
             for s in seeds
         }
         rois = [f.result() for f in as_completed(futures)]
-    return float(np.mean(rois)), float(np.std(rois))
+    mean_roi, std_roi = float(np.mean(rois)), float(np.std(rois))
+
+    with _cache_lock:
+        _eval_cache[cache_key] = (mean_roi, std_roi)
+    _append_eval_result(features, mean_roi, std_roi)
+
+    return mean_roi, std_roi
 
 
 # ---------------------------------------------------------------------------
@@ -204,7 +293,7 @@ def sequential_forward_selection(train_df, unseen_df, available, n_seeds=5, inne
             mean_roi, std_roi = evaluate_combo(train_df, unseen_df, candidate, n_seeds, inner_optuna)
             return feat, mean_roi, std_roi
 
-        with ThreadPoolExecutor(max_workers=len(remaining)) as executor:
+        with ThreadPoolExecutor(max_workers=min(len(remaining), 4)) as executor:
             futures = [executor.submit(_eval_candidate, feat) for feat in remaining]
             round_results = [f.result() for f in as_completed(futures)]
 
@@ -235,7 +324,6 @@ BEST_RESULT_PATH = Path(__file__).parent.parent.parent / "logs" / "combo_best_so
 
 def _save_best(result: dict):
     """新ベスト発見時にJSONへ即時保存（kill後も参照可能）"""
-    import json, datetime
     result["saved_at"] = datetime.datetime.now().isoformat()
     BEST_RESULT_PATH.parent.mkdir(parents=True, exist_ok=True)
     BEST_RESULT_PATH.write_text(json.dumps(result, ensure_ascii=False, indent=2))
@@ -259,8 +347,7 @@ def run_optuna_search(train_df, unseen_df, available, warm_start_features,
     max_unique = 2 ** len(available)
     effective_trials = min(outer_trials, max(30, 5 * max_unique), max_unique)
     trial_results = []
-    eval_cache: dict = {}  # frozenset(features) → (mean_roi, std_roi)
-    lock = __import__("threading").Lock()
+    p2_lock = threading.Lock()
 
     def objective(trial):
         new = [f for f in available if trial.suggest_categorical(f'use_{f}', [True, False])]
@@ -268,20 +355,12 @@ def run_optuna_search(train_df, unseen_df, available, warm_start_features,
         if len(features) < 5:
             return 0.0
 
-        cache_key = frozenset(features)
-        with lock:
-            if cache_key in eval_cache:
-                mean_roi, std_roi = eval_cache[cache_key]
-                cached = True
-            else:
-                cached = False
+        # evaluate_combo 内でグローバルキャッシュ確認・JSONL追記まで行う
+        cached_before = frozenset(features) in _eval_cache
+        mean_roi, std_roi = evaluate_combo(train_df, unseen_df, features, n_seeds, inner_optuna)
+        cached = cached_before
 
-        if not cached:
-            mean_roi, std_roi = evaluate_combo(train_df, unseen_df, features, n_seeds, inner_optuna)
-            with lock:
-                eval_cache[cache_key] = (mean_roi, std_roi)
-
-        with lock:
+        with p2_lock:
             is_best = not trial_results or mean_roi > max(r['roi'] for r in trial_results)
             marker = " ★ 新ベスト" if is_best else ""
             cached_marker = " (cached)" if cached else ""
@@ -327,6 +406,10 @@ def main(
     phase2_jobs=2,
     reject_k=1.0,
 ):
+    cached_count = _load_eval_cache()
+    if cached_count:
+        print(f"✅ 評価キャッシュ読み込み: {cached_count}件（logs/combo_results.jsonl）→ 評価済みはスキップ")
+
     print("データ読み込み中...")
     train_df, unseen_df = load_and_split_data(DATA_PATH, TRAIN_RATIO)
 

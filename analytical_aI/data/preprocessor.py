@@ -29,6 +29,17 @@ from analytical_aI.data.feature_engineering import (
     calculate_distance_win_rate,
     calculate_jockey_recent_win_rate,
     calculate_sire_track_type_win_rate,
+    calculate_jockey_changed,
+    calculate_horse_place_rate,
+    calculate_corner_chase,
+    calculate_prev_odds_expanding,
+    calculate_frame_track_win_rate,
+    calculate_horse_prize_expanding,
+    calculate_season_features,
+    calculate_horse_career_count,
+    calculate_jockey_distance_win_rate,
+    calculate_trainer_distance_win_rate,
+    calculate_prev_track_type_match,
     # calculate_popularity_rank_diff,  # combo search 非採用（20260516）
 )
 
@@ -154,6 +165,25 @@ ALL_CANDIDATE_COLS = [
     "jockey_recent_win_rate_relative",
     "sire_track_type_win_rate",
     "sire_track_type_win_rate_relative",
+    # combo search 新規候補（20260517夜）
+    "jockey_changed",
+    "horse_place_rate_expanding",
+    "corner_chase_expanding",
+    "prev_odds_expanding",
+    "frame_track_win_rate",
+    "frame_track_win_rate_relative",
+    "horse_prize_expanding",
+    # combo search 新規候補（20260522）
+    "season_sin",
+    "season_cos",
+    "horse_career_count",
+    "jockey_distance_win_rate",
+    "jockey_distance_win_rate_relative",
+    "trainer_distance_win_rate",
+    "trainer_distance_win_rate_relative",
+    "pci_diff",
+    "pci_diff_relative",
+    "prev_track_type_match",
 ]
 
 
@@ -296,6 +326,25 @@ def preprocess_data(raw_data: list[dict]) -> tuple[pd.DataFrame, list[int]]:
 
     # 父馬産駒の芝/ダ別勝率（ベイズ平滑化・expanding）
     df = calculate_sire_track_type_win_rate(df)
+
+    # 新規特徴量（combo search 20260517夜）
+    df["jockey_changed"]          = calculate_jockey_changed(df)
+    df["horse_place_rate_expanding"] = calculate_horse_place_rate(df)
+    df["corner_chase_expanding"]  = calculate_corner_chase(df)
+    df["prev_odds_expanding"]     = calculate_prev_odds_expanding(df)
+    df = calculate_frame_track_win_rate(df)
+    df["horse_prize_expanding"]   = calculate_horse_prize_expanding(df)
+
+    # 新規特徴量（combo search 20260522）
+    df = calculate_season_features(df)
+    df["horse_career_count"]      = calculate_horse_career_count(df)
+    df = calculate_jockey_distance_win_rate(df)
+    df = calculate_trainer_distance_win_rate(df)
+    df["pci_diff"]                = df["past_pci"] - df["past_rpci"]
+    df["pci_diff_relative"]       = (
+        df["pci_diff"] - df.groupby("race_id")["pci_diff"].transform("mean")
+    )
+    df["prev_track_type_match"]   = calculate_prev_track_type_match(df)
 
     # 以下は combo search（20260516）で非採用のため無効化
     # df["popularity_rank_diff"] = calculate_popularity_rank_diff(df)
