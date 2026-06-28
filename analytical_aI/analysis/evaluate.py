@@ -88,10 +88,10 @@ def run_trial(trial_idx, train_df, unseen_df, available_features, seed):
     model = lgb.LGBMRanker(
         objective="lambdarank", metric="ndcg", boosting_type="gbdt",
         n_estimators=1000, importance_type="gain", random_state=seed, n_jobs=1,
-        # hyperparameter_search（20260516）ベスト: ROI 91.79%
-        num_leaves=77, learning_rate=0.01947, min_child_samples=25,
-        feature_fraction=0.5828, bagging_fraction=0.6519, bagging_freq=2,
-        lambda_l1=0.6557, lambda_l2=0.4292,
+        # hyperparameter_search（20260521）ベスト: ROI 98.83%（要verify）
+        num_leaves=125, learning_rate=0.013253, min_child_samples=45,
+        feature_fraction=0.5523, bagging_fraction=0.6721, bagging_freq=5,
+        lambda_l1=0.5521, lambda_l2=0.4723,
     )
     model.fit(
         X_train, y_train, group=group_train,

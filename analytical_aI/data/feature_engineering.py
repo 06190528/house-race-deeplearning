@@ -6,6 +6,12 @@ from pathlib import Path
 PEDIGREE_PATH          = Path(__file__).parent.parent.parent / "functions/scrape/pedigree.json"
 PEDIGREE_KEIBALAB_PATH = Path(__file__).parent.parent.parent / "functions/scrape/keibalab/pedigree.json"
 PEDIGREE_NETKEIBA_PATH = Path(__file__).parent.parent.parent / "functions/scrape/netkeiba/pedigree_netkeiba.json"
+OMEGA_DATA_PATH        = Path(__file__).parent.parent.parent / "functions/scrape/keibalab/omegaData"
+
+# ◎>○>▲>△>☆>注>★ の序数マッピング（Ωシステム予想印）
+_MARK_ORDER = {'◎': 6, '○': 5, '▲': 4, '△': 3, '☆': 2, '注': 1, '★': 0}
+
+_omega_df_cache: "pd.DataFrame | None" = None
 
 
 def calculate_avg_time_gap(df: pd.DataFrame) -> pd.Series:
@@ -245,6 +251,24 @@ def calculate_prev_time_diff(df: pd.DataFrame) -> pd.Series:
     return prev_diff.reindex(work.index).fillna(10.0)
 
 
+def calculate_prev_time_diff_w3(df: pd.DataFrame) -> pd.Series:
+    """直近3走の1着タイム差加重平均（1.0/0.6/0.3）を返す。初出走は 10.0 で補完。"""
+    work = df[["horse_id", "race_id", "time", "label"]].copy()
+    work["time"] = pd.to_numeric(work["time"], errors="coerce")
+    winner_time = work[work["label"] == 3].groupby("race_id")["time"].first()
+    work["winner_time"] = work["race_id"].map(winner_time)
+    work["time_diff"] = work["time"] - work["winner_time"]
+    work_sorted = work.sort_values(["horse_id", "race_id"])
+    grp = work_sorted.groupby("horse_id")["time_diff"]
+    s1, s2, s3 = grp.shift(1), grp.shift(2), grp.shift(3)
+    w1, w2, w3 = 1.0, 0.6, 0.3
+    m1, m2, m3 = s1.notna().astype(float), s2.notna().astype(float), s3.notna().astype(float)
+    num = s1.fillna(0) * w1 * m1 + s2.fillna(0) * w2 * m2 + s3.fillna(0) * w3 * m3
+    den = w1 * m1 + w2 * m2 + w3 * m3
+    result = num / den.replace(0, np.nan)
+    return result.reindex(work.index).fillna(10.0)
+
+
 def calculate_prev_rank_ratio(df: pd.DataFrame) -> pd.Series:
     """前走の着順割合（rank / field_size）を返す。初出走は 0.5 で補完。"""
     work = df[["horse_id", "race_id", "rank", "field_size"]].copy()
@@ -314,6 +338,7 @@ def add_advanced_features(df: pd.DataFrame) -> pd.DataFrame:
         work = df[["horse_id", "race_id", dist_col]].sort_values(["horse_id", "race_id"])
         prev_dist = work.groupby("horse_id")[dist_col].shift(1)
         df["distance_diff"] = (work[dist_col] - prev_dist).reindex(df.index)
+        df["distance_diff_ratio"] = ((work[dist_col] - prev_dist) / prev_dist).reindex(df.index)
 
     if "weight_carried" in df.columns and "horse_weight" in df.columns:
         df["weight_carried_ratio"] = df["weight_carried"] / df["horse_weight"]
@@ -323,6 +348,11 @@ def add_advanced_features(df: pd.DataFrame) -> pd.DataFrame:
         work["__rank_ratio"] = work["rank"] / work["field_size"]
         df["prev_rank_ratio"] = (
             work.groupby("horse_id")["__rank_ratio"].shift(1)
+            .reindex(df.index)
+        )
+        df["prev_rank_ratio_3"] = (
+            work.groupby("horse_id")["__rank_ratio"]
+            .transform(lambda x: x.shift(1).rolling(window=3, min_periods=1).mean())
             .reindex(df.index)
         )
 
@@ -354,6 +384,11 @@ def add_advanced_features(df: pd.DataFrame) -> pd.DataFrame:
         _sh = work.groupby("horse_id")["prize"].shift(1)
         df["prev_prize_median_5"] = (
             _sh.groupby(work["horse_id"]).rolling(window=5, min_periods=1).median()
+            .reset_index(level=0, drop=True)
+            .reindex(df.index)
+        )
+        df["prev_prize_median_5_log"] = (
+            np.log1p(_sh).groupby(work["horse_id"]).rolling(window=5, min_periods=1).median()
             .reset_index(level=0, drop=True)
             .reindex(df.index)
         )
@@ -1329,6 +1364,150 @@ def calculate_trainer_distance_win_rate(df: pd.DataFrame) -> pd.DataFrame:
         df["trainer_distance_win_rate"]
         - df.groupby("race_id")["trainer_distance_win_rate"].transform("mean")
     )
+    return df
+
+
+def calculate_race_class_features(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    レース難易度（1着賞金）を重みとした質調整済み成績特徴量。
+
+    race_max_prize:
+        そのレースの1着賞金（万円）。レース難易度の代理変数。
+        G1(10000万+) >> G2/G3 > OP > 3勝C > 2勝C > 1勝C > 未勝利(400-700万)
+
+    horse_quality_win_rate:
+        過去レースを log1p(1着賞金) で重み付けした勝率（expanding）。
+        強いレースでの勝利を高く評価。単純勝率より質を反映する。
+
+    horse_avg_race_level:
+        過去出走レースの log1p(1着賞金) の expanding 平均。
+        馬がどのクラスレベルで走ってきたかを表す。
+
+    class_uplift:
+        今走レベル / 馬の過去平均レベル。
+        > 1.0 = 格上挑戦、< 1.0 = 格下降（格下げは好走シグナル）。
+    """
+    required = ["horse_id", "race_id", "rank", "prize"]
+    if not all(c in df.columns for c in required):
+        for col in ["horse_quality_win_rate", "horse_avg_race_level",
+                    "class_uplift", "horse_quality_win_rate_relative"]:
+            df[col] = np.nan
+        return df
+
+    work = df[required].copy()
+    work["prize"] = pd.to_numeric(work["prize"], errors="coerce")
+    work["rank"]  = pd.to_numeric(work["rank"],  errors="coerce")
+
+    # 1着賞金 = レース内最大賞金
+    work["race_max_prize"] = work.groupby("race_id")["prize"].transform("max")
+    work["log_prize"]      = np.log1p(work["race_max_prize"].fillna(0))
+    work["is_win"]         = np.where(work["rank"].notna(), (work["rank"] == 1).astype(float), np.nan)
+
+    work_sorted = work.sort_values(["horse_id", "race_id"])
+    grp = work_sorted["horse_id"]
+
+    s_win       = work_sorted.groupby("horse_id")["is_win"].shift(1).fillna(0)
+    s_log_prize = work_sorted.groupby("horse_id")["log_prize"].shift(1).fillna(0)
+
+    # 重み付き勝率: Σ(win × log_prize) / Σ(log_prize)
+    cum_win_w  = (s_win * s_log_prize).groupby(grp).cumsum()
+    cum_w      = s_log_prize.groupby(grp).cumsum()
+    quality_wr = pd.Series(
+        (cum_win_w / cum_w.replace(0, np.nan)).values,
+        index=work_sorted.index,
+    )
+
+    # 過去の平均レースレベル（expanding mean of log_prize）
+    avg_level = work_sorted.groupby("horse_id")["log_prize"].transform(
+        lambda x: x.shift(1).expanding().mean()
+    )
+
+    # 格上/格下指標
+    uplift = pd.Series(
+        (work_sorted["log_prize"].values / pd.Series(avg_level.values, index=work_sorted.index).replace(0, np.nan)),
+        index=work_sorted.index,
+    )
+
+    df["horse_quality_win_rate"] = quality_wr.reindex(df.index)
+    df["horse_avg_race_level"]   = pd.Series(avg_level.values, index=work_sorted.index).reindex(df.index)
+    df["class_uplift"]           = uplift.reindex(df.index)
+
+    df["horse_quality_win_rate_relative"] = (
+        df["horse_quality_win_rate"]
+        - df.groupby("race_id")["horse_quality_win_rate"].transform("mean")
+    )
+
+    return df
+
+
+def _load_omega_data() -> pd.DataFrame:
+    """omegaData ディレクトリから全 JSON を読み込み (race_id, horse_id) keyed な DataFrame を返す。結果をキャッシュ。"""
+    global _omega_df_cache
+    if _omega_df_cache is not None:
+        return _omega_df_cache
+
+    if not OMEGA_DATA_PATH.exists():
+        _omega_df_cache = pd.DataFrame(columns=["race_id", "horse_id", "omega_score", "omega_mark"])
+        return _omega_df_cache
+
+    records = []
+    for p in OMEGA_DATA_PATH.glob("*.json"):
+        try:
+            with open(p, encoding="utf-8") as f:
+                d = json.load(f)
+        except Exception:
+            continue
+        race_id = str(d.get("race_id", p.stem))
+        for h in d.get("horses", []):
+            horse_id = str(h.get("horse_id", ""))
+            if not horse_id:
+                continue
+            records.append({
+                "race_id":     race_id,
+                "horse_id":    horse_id,
+                "omega_score": h.get("omega_score"),
+                "omega_mark":  _MARK_ORDER.get(h.get("omega"), np.nan),
+            })
+
+    _omega_df_cache = pd.DataFrame(records) if records else pd.DataFrame(
+        columns=["race_id", "horse_id", "omega_score", "omega_mark"]
+    )
+    return _omega_df_cache
+
+
+def calculate_omega_features(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    keibalab Ω指数に基づく特徴量を追加する。リーク無し（レース前公開情報）。
+
+    omega_score          : Ωスコア（0-100）。高いほど評価が高い。
+    omega_score_relative : レース内相対値（自身スコア - レース平均）。
+    omega_score_rank     : レース内順位（1=最高スコア）。
+    omega_mark           : Ωマーク序数値（◎=6…★=0）。
+    """
+    omega_df = _load_omega_data()
+    if omega_df.empty:
+        for col in ["omega_score", "omega_score_relative", "omega_score_rank", "omega_mark"]:
+            df[col] = np.nan
+        return df
+
+    df_work = df[["race_id", "horse_id"]].copy()
+    df_work["race_id"]  = df_work["race_id"].astype(str)
+    df_work["horse_id"] = df_work["horse_id"].astype(str)
+
+    merged = df_work.merge(omega_df, on=["race_id", "horse_id"], how="left")
+    merged.index = df_work.index
+
+    _score = pd.to_numeric(merged["omega_score"], errors="coerce")
+    df["omega_score"] = _score.where(_score >= 0)  # -1 (無効値) を NaN に
+    df["omega_mark"]  = pd.to_numeric(merged["omega_mark"],  errors="coerce")
+
+    df["omega_score_relative"] = (
+        df["omega_score"] - df.groupby("race_id")["omega_score"].transform("mean")
+    )
+    df["omega_score_rank"] = df.groupby("race_id")["omega_score"].transform(
+        lambda x: x.rank(ascending=False, method="min")
+    )
+
     return df
 
 

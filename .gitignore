@@ -17,12 +17,12 @@ raceRawHtmlData/
 training_data/
 untouched_data/
 functions/scrape/keibalab/data/
+/data/
 
-# Model files   
+# Model files
 *.joblib
 
 # Python Cache
-data/__pycache__/
 *.pyc
 
 # Memos (local research notes)
@@ -34,4 +34,22 @@ logs/
 functions/scrape/keibalab/data/
 functions/scrape/keibalab/pedigree.json
 functions/scrape/keibalab/scrape.log
-functions/scrape/keibalab/failed_ids.txt
+functions/scrape/**/*failed_ids.txt
+functions/scrape/**/*_failed_ids.txt
+functions/scrape/netkeiba/pedigree_netkeiba.json
+functions/scrape/pedigree.json
+
+# Scraped raw HTML
+functions/scrape/raceRawHtmlData/
+functions/scrape/shutubaRawHtmlData/
+functions/scrape/keibalab/omegaRawHtmlData/
+functions/scrape/keibalab/cyokyoRawHtmlData/
+
+# Scraped parsed JSON
+functions/scrape/raceData/
+functions/scrape/shutubaData/
+functions/scrape/keibalab/omegaData/
+functions/scrape/keibalab/cyokyoData/
+
+# ID mapping cache
+functions/scrape/keibalab/netkeiba_to_keibalab_id.json

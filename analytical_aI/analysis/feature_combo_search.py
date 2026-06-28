@@ -49,49 +49,11 @@ FIXED_FEATURES = FEATURE_COLS
 #   avg_time_gap_normalized, race_last3f_zscore, horse_fast_close_rank_ratio, horse_slow_close_rank_ratio
 #   horse_venue_win_rate, horse_venue_win_rate_relative（combo_remaining で Round1 改善なし）
 NEW_CANDIDATES = [
-    # combo search（20260517）: 馬場状態・距離帯・騎手直近・血統×コース種別
-    # ※ horse_track_condition_win_rate{,_relative} と horse_distance_win_rate_relative は
-    #   20260517 combo で採用済み → FEATURE_COLS に移動のためここから除外
-    "trainer_track_condition_win_rate",
-    "trainer_track_condition_win_rate_relative",
-    "horse_distance_win_rate",
-    "jockey_recent_win_rate",
-    "jockey_recent_win_rate_relative",
-    "sire_track_type_win_rate",
-    "sire_track_type_win_rate_relative",
-    # 新規特徴量（20260517夜）
-    "jockey_changed",
-    "horse_place_rate_expanding",
-    "corner_chase_expanding",
-    "prev_odds_expanding",
-    "frame_track_win_rate",
-    "frame_track_win_rate_relative",
-    "horse_prize_expanding",
-    # 未検証・高優先度
-    "prev_speed_index_expanding",
-    "prev_speed_index_expanding_relative",
-    "prev_winning_margin_expanding",
-    "prev_margin_ahead_expanding",
-    "prev_margin_from_winner_expanding",
-    "past_pci",
-    "past_rpci",
-    "owner_win_rate_expanding_relative",
-    # 再検証（過去 combo search で不採用だったが再度確認）
-    "trainer_win_rate_expanding",
-    "trainer_win_rate_expanding_relative",
-    "jockey_venue_win_rate",
-    "jockey_venue_win_rate_relative",
-    # 新規特徴量（20260522）
-    "season_sin",
-    "season_cos",
-    "horse_career_count",
-    "jockey_distance_win_rate",
-    "jockey_distance_win_rate_relative",
-    "trainer_distance_win_rate",
-    "trainer_distance_win_rate_relative",
-    "pci_diff",
-    "pci_diff_relative",
-    "prev_track_type_match",
+    # keibalab Ω指数（20260523）
+    "omega_score",
+    "omega_score_relative",
+    "omega_score_rank",
+    "omega_mark",
 ]
 
 CANDIDATE_FEATURES = ALL_CANDIDATE_COLS

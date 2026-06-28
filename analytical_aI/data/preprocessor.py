@@ -6,6 +6,7 @@ from analytical_aI.data.feature_engineering import (
     calculate_historical_pci,
     calculate_jockey_track_win_rate,
     calculate_prev_time_diff,
+    calculate_prev_time_diff_w3,
     add_advanced_features,
     calculate_trainer_win_rate,
     calculate_running_style,
@@ -40,6 +41,8 @@ from analytical_aI.data.feature_engineering import (
     calculate_jockey_distance_win_rate,
     calculate_trainer_distance_win_rate,
     calculate_prev_track_type_match,
+    calculate_race_class_features,
+    calculate_omega_features,
     # calculate_popularity_rank_diff,  # combo search 非採用（20260516）
 )
 
@@ -97,6 +100,9 @@ ALL_CANDIDATE_COLS = [
     "jockey_win_rate_relative",
     # Tier 1 (2)
     "days_since_last_race", "distance_diff",
+    # 既存特徴量の改善版候補（20260523）
+    "distance_diff_ratio", "prev_time_diff_w3", "prev_rank_ratio_3",
+    "prev_prize_median_5_log",
     # Tier 2 (3)
     "jockey_win_rate_expanding", "horse_track_win_rate", "prev_prize_median_5",
     # Tier 3 (3)
@@ -184,6 +190,16 @@ ALL_CANDIDATE_COLS = [
     "pci_diff",
     "pci_diff_relative",
     "prev_track_type_match",
+    # combo search 新規候補（20260523）: クラス調整済み成績
+    "horse_quality_win_rate",
+    "horse_quality_win_rate_relative",
+    "horse_avg_race_level",
+    "class_uplift",
+    # combo search 新規候補（20260523）: keibalab Ω指数
+    "omega_score",
+    "omega_score_relative",
+    "omega_score_rank",
+    "omega_mark",
 ]
 
 
@@ -233,6 +249,7 @@ def preprocess_data(raw_data: list[dict]) -> tuple[pd.DataFrame, list[int]]:
     df["avg_odds"] = df.groupby("race_id")["odds"].transform("mean")
     df["jockey_track_win_rate"] = calculate_jockey_track_win_rate(df)
     df["prev_time_diff"] = calculate_prev_time_diff(df)
+    df["prev_time_diff_w3"] = calculate_prev_time_diff_w3(df)
 
     # PCI特徴量（past_pci, past_rpci）
     df = calculate_historical_pci(df)
@@ -345,6 +362,10 @@ def preprocess_data(raw_data: list[dict]) -> tuple[pd.DataFrame, list[int]]:
         df["pci_diff"] - df.groupby("race_id")["pci_diff"].transform("mean")
     )
     df["prev_track_type_match"]   = calculate_prev_track_type_match(df)
+    df = calculate_race_class_features(df)
+
+    # keibalab Ω指数特徴量
+    df = calculate_omega_features(df)
 
     # 以下は combo search（20260516）で非採用のため無効化
     # df["popularity_rank_diff"] = calculate_popularity_rank_diff(df)
@@ -355,6 +376,9 @@ def preprocess_data(raw_data: list[dict]) -> tuple[pd.DataFrame, list[int]]:
 
     # 会場コード（race_idの4-5文字目）← speed_index が venue_code を使うためこの後に置く
     df["venue_code"] = df["race_id"].astype(str).str[4:6].astype("category")
+
+    # ばんえい競馬（venue=65: 帯広）を除外 — サラブレッドと別競技のため混入させない
+    df = df[df["venue_code"].astype(str) != "65"].copy()
 
     # スピード指数（venue_code が必要なためここで計算）
     df = calculate_speed_index(df)
