@@ -15,9 +15,9 @@ _THIS_DIR   = Path(__file__).parent
 def _cache_key(data_path: str) -> str:
     """前処理コード + データ状態のハッシュ。いずれかが変わるとキャッシュ無効化。"""
     h = hashlib.md5()
-    # feature_engineering.py のみハッシュ
-    # preprocessor.py は FEATURE_COLS 選択のみで前処理結果は変わらないため除外
-    for fname in ("feature_engineering.py",):
+    # preprocessor.py と feature_engineering.py の両方をハッシュ
+    # preprocessor.py にはばんえい・障害除外などの前処理フィルターが含まれる
+    for fname in ("preprocessor.py", "feature_engineering.py",):
         p = _THIS_DIR / fname
         if p.exists():
             h.update(p.read_bytes())

@@ -239,16 +239,16 @@ def run_trial(trial_idx: int, train_df: pd.DataFrame, unseen_df: pd.DataFrame,
 # ---------------------------------------------------------------------------
 
 def main(n_trials: int = 20, base_seed: int = 42):
-    print("データ読み込み中...")
+    print("データ読み込み中...", flush=True)
     train_df, unseen_df = load_and_split_data(DATA_PATH, TRAIN_RATIO)
     features = [f for f in FEATURE_COLS if f in train_df.columns]
 
-    print("fukusho payoff 読み込み中...")
+    print("fukusho payoff 読み込み中...", flush=True)
     fukusho_payoffs = load_fukusho_payoffs(DATA_PATH)
-    print(f"  {len(fukusho_payoffs)} レース分の複勝払い戻しデータを取得")
+    print(f"  {len(fukusho_payoffs)} レース分の複勝払い戻しデータを取得", flush=True)
 
-    print(f"\n学習: {train_df['race_id'].nunique()} レース / 未知: {unseen_df['race_id'].nunique()} レース")
-    print(f"試行回数: {n_trials}\n")
+    print(f"\n学習: {train_df['race_id'].nunique()} レース / 未知: {unseen_df['race_id'].nunique()} レース", flush=True)
+    print(f"試行回数: {n_trials}\n", flush=True)
 
     seeds = [base_seed + i for i in range(n_trials)]
     results = [None] * n_trials
@@ -263,7 +263,7 @@ def main(n_trials: int = 20, base_seed: int = 42):
             results[r["trial"] - 1] = r
             print(f"[Trial {r['trial']:>2}/{n_trials}] seed={r['seed']}  "
                   f"ROI={r['roi']:.2f}%  参加率={r['participation']:.1f}%  "
-                  f"params={r['best_params']}")
+                  f"params={r['best_params']}", flush=True)
 
     rois = [r["roi"] for r in results]
     print(f"\n{'='*55}")

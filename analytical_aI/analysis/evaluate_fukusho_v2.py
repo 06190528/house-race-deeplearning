@@ -125,21 +125,12 @@ def add_model_harville_place_prob(df: pd.DataFrame) -> pd.DataFrame:
 
 def calculate_roi_fukusho(df: pd.DataFrame, prob_threshold: float,
                           ev_threshold: float, race_budget: float = 100) -> tuple[float, int]:
-    """複勝 ROI を計算する。
+    """複勝 ROI を計算する。df には avg_fukusho_payoff カラムが事前計算済みであること。
 
     フィルター条件:
       1. predicted_place_prob > prob_threshold
       2. predicted_place_prob * avg_fukusho_payoff > ev_threshold
-         （avg_fukusho_payoff: そのレースの複勝払戻の平均。市場オッズの代替推定値）
     """
-    # avg_fukusho_payoff: レース内で払い戻しがある馬の平均値（バックテスト限定）
-    def _avg_payoff(group):
-        payoffs = group["fukusho_payoff"].dropna()
-        return payoffs.mean() if len(payoffs) > 0 else 2.0  # デフォルト2.0倍
-
-    avg_payoff = df.groupby("race_id").apply(_avg_payoff)
-    df = df.join(avg_payoff.rename("avg_fukusho_payoff"), on="race_id")
-
     mask = (
         (df["predicted_place_prob"] > prob_threshold) &
         (df["predicted_place_prob"] * df["avg_fukusho_payoff"] > ev_threshold)
@@ -201,11 +192,23 @@ def run_trial(trial_idx: int, train_df: pd.DataFrame, unseen_df: pd.DataFrame,
     # モデル予測 → Harville 複勝確率
     df = add_model_harville_place_prob(df)
 
-    # fukusho_payoff を結合（実績払い戻し）
-    df["fukusho_payoff"] = df.apply(
-        lambda r: fukusho_payoffs.get(r["race_id"], {}).get(int(r["horse_number"])),
-        axis=1,
+    # fukusho_payoff を結合（vectorized）
+    payoff_lookup = {
+        (race_id, hn): val
+        for race_id, horses in fukusho_payoffs.items()
+        for hn, val in horses.items()
+    }
+    df["fukusho_payoff"] = [
+        payoff_lookup.get((r, int(h)))
+        for r, h in zip(df["race_id"], df["horse_number"])
+    ]
+
+    # avg_fukusho_payoff を1回だけ計算（Optuna内で毎回計算しないよう前出し）
+    avg_map = (
+        df.groupby("race_id")["fukusho_payoff"]
+        .apply(lambda x: x.dropna().mean() if x.notna().any() else 2.0)
     )
+    df["avg_fukusho_payoff"] = df["race_id"].map(avg_map).fillna(2.0)
 
     all_races = sorted(df["race_id"].unique())
     split = len(all_races) // 2
