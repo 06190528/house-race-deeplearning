@@ -2,17 +2,23 @@
 全候補特徴量の組み合わせ最適化（2段階ハイブリッド探索）
 
 Phase 1: Sequential Forward Selection（逐次前向き選択）
-  - 空集合から、追加するとROIが最大になる特徴量を1つずつ貪欲に追加。
-  - 計算量: O(n^2) ≈ 400評価。n_seeds=5, inner_optuna=20 で高速評価。
-  - ROIが改善しなくなった時点で停止し、良い初期解を高速特定する。
+  - 評価指標: NDCG@3（ROIより安定・高速）
+  - 空集合から、追加するとNDCG@3が最大になる特徴量を1つずつ貪欲に追加。
+  - inner Optuna なし → モデル予測→NDCG計算のみで ~50倍高速。
+  - NDCG stdはROI stdより小さく、真の改善を判別しやすい。
+  - NDCG@3が改善しなくなった時点で停止し、良い初期解を高速特定する。
 
 Phase 2: Optuna TPE（Bayesian最適化）
+  - 評価指標: ROI（直接最適化）
   - Phase 1 の結果を warm start としてキューに投入。
-  - n_seeds=10, inner_optuna=30 で精密評価。
-  - outer_trials=300 試行、TPESampler で有望領域を集中探索。
+  - n_seeds=10, inner_optuna=80 で精密評価。
+  - outer_trials=60 試行、TPESampler で有望領域を集中探索。
+
+最終評価: evaluate.py（別スクリプト）
+  - 20 seeds × 60 inner Optuna で精密なROI測定。
 
 速度目安:
-  Phase1: 約15〜25分（候補数×追加ラウンド数に依存）
+  Phase1: 約2〜5分（候補数×追加ラウンド数に依存、旧比 ~50倍高速）
   Phase2: 約45〜60分（60試行 × ~15秒/試行 × n_jobs=2）
 
 kill安全機能:
@@ -107,6 +113,18 @@ def softmax(x):
     return e_x / e_x.sum()
 
 
+def ndcg_at_k(labels: np.ndarray, scores: np.ndarray, k: int = 3) -> float:
+    """1レース分のNDCG@kを計算"""
+    if len(labels) == 0:
+        return 0.0
+    sorted_idx = np.argsort(scores)[::-1]
+    sorted_labels = labels[sorted_idx]
+    dcg = sum((2.0 ** float(l) - 1) / np.log2(i + 2) for i, l in enumerate(sorted_labels[:k]))
+    ideal = np.sort(labels)[::-1]
+    idcg = sum((2.0 ** float(l) - 1) / np.log2(i + 2) for i, l in enumerate(ideal[:k]))
+    return dcg / idcg if idcg > 0 else 0.0
+
+
 def calculate_roi(df, bet_threshold, win_rate_threshold, race_budget=100):
     mask = (df['expected_value'] > bet_threshold) & (df['predicted_win_rate'] > win_rate_threshold)
     value_bets = df[mask].copy()
@@ -189,6 +207,115 @@ def run_single_seed(seed, train_df, unseen_df, features, inner_optuna_trials):
     return roi
 
 
+def run_single_seed_fast(seed, train_df, unseen_df, features):
+    """NDCG@3 + Precision@1 で高速評価（inner Optuna なし）"""
+    unique_races = sorted(train_df['race_id'].unique())
+    split_idx = int(len(unique_races) * 0.8)
+    train_races = set(unique_races[:split_idx])
+    val_races   = set(unique_races[split_idx:])
+
+    t_df = train_df[train_df['race_id'].isin(train_races)].copy()
+    v_df = train_df[train_df['race_id'].isin(val_races)].copy()
+
+    cat_features = [f for f in CAT_COLS if f in features]
+
+    model = lgb.LGBMRanker(
+        objective="lambdarank", metric="ndcg", boosting_type="gbdt",
+        n_estimators=1000, importance_type="gain", random_state=seed, n_jobs=1,
+        num_leaves=77, learning_rate=0.01947, min_child_samples=25,
+        feature_fraction=0.5828, bagging_fraction=0.6519, bagging_freq=2,
+        lambda_l1=0.6557, lambda_l2=0.4292,
+    )
+    model.fit(
+        t_df[features], t_df['label'],
+        group=t_df.groupby('race_id', sort=False).size().tolist(),
+        eval_set=[(v_df[features], v_df['label'])],
+        eval_group=[v_df.groupby('race_id', sort=False).size().tolist()],
+        eval_at=[3, 5],
+        categorical_feature=cat_features if cat_features else 'auto',
+        callbacks=[early_stopping(stopping_rounds=50), log_evaluation(period=-1)],
+    )
+
+    df = unseen_df.copy()
+    df['predicted_score'] = model.predict(df[features])
+
+    ndcg_scores = []
+    p1_scores = []
+    for _, group in df.groupby('race_id'):
+        labels = group['label'].values
+        scores = group['predicted_score'].values
+        ndcg_scores.append(ndcg_at_k(labels, scores, k=3))
+        p1_scores.append(1.0 if labels[np.argmax(scores)] == 3 else 0.0)
+
+    return float(np.mean(ndcg_scores)), float(np.mean(p1_scores))
+
+
+NDCG_RESULTS_LOG_PATH = Path(__file__).parent.parent.parent / "logs" / "combo_results_ndcg.jsonl"
+_eval_cache_fast: dict = {}
+
+
+def _load_ndcg_cache() -> int:
+    if not NDCG_RESULTS_LOG_PATH.exists():
+        return 0
+    count = 0
+    with open(NDCG_RESULTS_LOG_PATH, "r", encoding="utf-8") as f:
+        for line in f:
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                entry = json.loads(line)
+                key = frozenset(entry["features"])
+                _eval_cache_fast[key] = (entry["mean_ndcg"], entry["std_ndcg"])
+                count += 1
+            except (json.JSONDecodeError, KeyError):
+                pass
+    return count
+
+
+def _append_ndcg_result(features: list, mean_ndcg: float, std_ndcg: float, mean_p1: float):
+    entry = {
+        "features": sorted(features),
+        "mean_ndcg": round(mean_ndcg, 6),
+        "std_ndcg": round(std_ndcg, 6),
+        "mean_p1": round(mean_p1, 4),
+        "n_features": len(features),
+        "saved_at": datetime.datetime.now().isoformat(),
+    }
+    NDCG_RESULTS_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
+    with _cache_lock:
+        with open(NDCG_RESULTS_LOG_PATH, "a", encoding="utf-8") as f:
+            f.write(json.dumps(entry, ensure_ascii=False) + "\n")
+
+
+def evaluate_combo_fast(train_df, unseen_df, features, n_seeds):
+    """高速評価：NDCG@3 + Precision@1（inner Optuna なし）。評価済みはキャッシュから即返却。"""
+    cache_key = frozenset(features)
+    with _cache_lock:
+        if cache_key in _eval_cache_fast:
+            return _eval_cache_fast[cache_key]
+
+    seeds = [42 + i for i in range(n_seeds)]
+    with ThreadPoolExecutor(max_workers=n_seeds) as executor:
+        futures = {
+            executor.submit(run_single_seed_fast, s, train_df, unseen_df, features): s
+            for s in seeds
+        }
+        results = [f.result() for f in as_completed(futures)]
+
+    ndcg_vals = [r[0] for r in results]
+    p1_vals   = [r[1] for r in results]
+    mean_ndcg = float(np.mean(ndcg_vals))
+    std_ndcg  = float(np.std(ndcg_vals))
+    mean_p1   = float(np.mean(p1_vals))
+
+    with _cache_lock:
+        _eval_cache_fast[cache_key] = (mean_ndcg, std_ndcg)
+    _append_ndcg_result(features, mean_ndcg, std_ndcg, mean_p1)
+
+    return mean_ndcg, std_ndcg
+
+
 def evaluate_combo(train_df, unseen_df, features, n_seeds, inner_optuna):
     """n_seeds を並列実行して平均ROIと標準偏差を返す。評価済みはキャッシュから即返却。"""
     cache_key = frozenset(features)
@@ -216,65 +343,61 @@ def evaluate_combo(train_df, unseen_df, features, n_seeds, inner_optuna):
 # Phase 1: Sequential Forward Selection（逐次前向き選択）
 # ---------------------------------------------------------------------------
 
-def sequential_forward_selection(train_df, unseen_df, available, n_seeds=5, inner_optuna=50, fixed=None,
-                                  reject_k=1.0):
+def sequential_forward_selection(train_df, unseen_df, available, n_seeds=5, fixed=None, reject_k=1.0):
     """
-    fixed を起点に、available から追加するとROIが最も高くなる特徴量を1つずつ追加する。
+    fixed を起点に、available から追加するとNDCG@3が最も高くなる特徴量を1つずつ追加する。
+    評価指標はNDCG@3（inner Optuna なし・高速）。最終ROI検証は evaluate.py で行う。
 
     打ち切り条件（std ベース）:
-        ラウンドベストが best_roi - reject_k × best_std を下回った場合のみ終了。
-        評価のノイズ（std）に基づく動的閾値なので、
-        ・stdが大きい（評価が不安定）→ 閾値が自動的に緩くなる
-        ・stdが小さい（評価が安定）→ 閾値が自動的に締まる
-        例: ROI=96%, std=3%, k=1.0 → 93%未満で打ち切り。
+        ラウンドベストが best_score - reject_k × best_std を下回った場合のみ終了。
+        stdが小さいNDCGでは閾値が締まるため、ROIより確実な打ち切り判定が可能。
     """
     selected = list(fixed) if fixed else []
     remaining = list(available)
-    best_roi = -np.inf
+    best_score = -np.inf
     best_std = 0.0
     round_num = 0
 
     print("\n" + "=" * 60)
-    print("Phase 1: Sequential Forward Selection")
-    print(f"  固定特徴量: {len(selected)}個  新候補: {len(remaining)}個  n_seeds={n_seeds}  inner_optuna={inner_optuna}")
-    print(f"  打ち切り条件: best_roi - {reject_k} × std を下回った時のみ終了（動的閾値）")
+    print("Phase 1: Sequential Forward Selection  [評価指標: NDCG@3]")
+    print(f"  固定特徴量: {len(selected)}個  新候補: {len(remaining)}個  n_seeds={n_seeds}")
+    print(f"  打ち切り条件: best_ndcg - {reject_k} × std を下回った時のみ終了（動的閾値）")
     print("=" * 60)
 
     if selected:
-        best_roi, best_std = evaluate_combo(train_df, unseen_df, selected, n_seeds, inner_optuna)
-        print(f"  固定特徴量のベースライン ROI={best_roi:.2f}% ± {best_std:.2f}%")
+        best_score, best_std = evaluate_combo_fast(train_df, unseen_df, selected, n_seeds)
+        print(f"  固定特徴量のベースライン NDCG@3={best_score:.6f} ± {best_std:.6f}")
 
     while remaining:
         round_num += 1
 
-        # ラウンド内の全候補を並列評価
         def _eval_candidate(feat):
             candidate = selected + [feat]
             if len(candidate) < 3:
                 return feat, -np.inf, 0.0
-            mean_roi, std_roi = evaluate_combo(train_df, unseen_df, candidate, n_seeds, inner_optuna)
-            return feat, mean_roi, std_roi
+            mean_ndcg, std_ndcg = evaluate_combo_fast(train_df, unseen_df, candidate, n_seeds)
+            return feat, mean_ndcg, std_ndcg
 
         with ThreadPoolExecutor(max_workers=min(len(remaining), 4)) as executor:
             futures = [executor.submit(_eval_candidate, feat) for feat in remaining]
             round_results = [f.result() for f in as_completed(futures)]
 
-        round_best_feat, round_best_roi, round_best_std = max(round_results, key=lambda x: x[1])
+        round_best_feat, round_best_score, round_best_std = max(round_results, key=lambda x: x[1])
 
-        reject_threshold = best_roi - reject_k * best_std
-        if round_best_roi < reject_threshold:
-            print(f"  Round {round_num}: 明確な劣化（{round_best_roi:.2f}% < {best_roi:.2f}% - {reject_k}×{best_std:.2f}% = {reject_threshold:.2f}%）→ 終了")
+        reject_threshold = best_score - reject_k * best_std
+        if round_best_score < reject_threshold:
+            print(f"  Round {round_num}: 明確な劣化（{round_best_score:.6f} < {best_score:.6f} - {reject_k}×{best_std:.6f} = {reject_threshold:.6f}）→ 終了")
             break
 
         selected.append(round_best_feat)
         remaining.remove(round_best_feat)
-        if round_best_roi > best_roi:
-            best_roi, best_std = round_best_roi, round_best_std
-        print(f"  Round {round_num:>2}: +{round_best_feat:<40} ROI={round_best_roi:.2f}% ± {round_best_std:.2f}%  計{len(selected)}特徴量")
+        if round_best_score > best_score:
+            best_score, best_std = round_best_score, round_best_std
+        print(f"  Round {round_num:>2}: +{round_best_feat:<40} NDCG@3={round_best_score:.6f} ± {round_best_std:.6f}  計{len(selected)}特徴量")
 
-    print(f"\nPhase 1 完了: ROI={best_roi:.2f}%  特徴量数={len(selected)}")
+    print(f"\nPhase 1 完了: NDCG@3={best_score:.6f}  特徴量数={len(selected)}")
     print(f"  選択特徴量: {selected}")
-    return selected, best_roi
+    return selected, best_score
 
 
 # ---------------------------------------------------------------------------
@@ -361,7 +484,6 @@ def run_optuna_search(train_df, unseen_df, available, warm_start_features,
 
 def main(
     phase1_seeds=5,
-    phase1_inner=50,
     phase2_trials=60,
     phase2_seeds=10,
     phase2_inner=80,
@@ -370,7 +492,10 @@ def main(
 ):
     cached_count = _load_eval_cache()
     if cached_count:
-        print(f"✅ 評価キャッシュ読み込み: {cached_count}件（logs/combo_results.jsonl）→ 評価済みはスキップ")
+        print(f"✅ ROIキャッシュ読み込み: {cached_count}件（logs/combo_results.jsonl）")
+    ndcg_cached = _load_ndcg_cache()
+    if ndcg_cached:
+        print(f"✅ NDCGキャッシュ読み込み: {ndcg_cached}件（logs/combo_results_ndcg.jsonl）→ 評価済みはスキップ")
 
     print("データ読み込み中...")
     train_df, unseen_df = load_and_split_data(DATA_PATH, TRAIN_RATIO)
@@ -382,14 +507,13 @@ def main(
     print(f"\n新候補特徴量: {len(new_cands)}個")
     print(f"  {new_cands}")
     effective_phase2 = min(phase2_trials, max(30, 5 * (2 ** len(new_cands))))
-    print(f"\nPhase1設定: n_seeds={phase1_seeds}, inner_optuna={phase1_inner}")
+    print(f"\nPhase1設定: n_seeds={phase1_seeds}（評価指標: NDCG@3）")
     print(f"Phase2設定: outer_trials={effective_phase2}（候補{len(new_cands)}個から自動調整）, n_seeds={phase2_seeds}, inner_optuna={phase2_inner}")
 
     # --- Phase 1 ---
-    phase1_features, phase1_roi = sequential_forward_selection(
+    phase1_features, phase1_score = sequential_forward_selection(
         train_df, unseen_df, new_cands,
         n_seeds=phase1_seeds,
-        inner_optuna=phase1_inner,
         fixed=fixed,
         reject_k=reject_k,
     )
@@ -419,7 +543,7 @@ def main(
         print(f"  {r['features']}")
 
     # Phase1 と Phase2 の両方のベストを比較
-    all_results = [{'features': phase1_features, 'roi': phase1_roi, 'std': 0.0, 'phase': 'Phase1'}]
+    all_results = [{'features': phase1_features, 'roi': phase1_score, 'std': 0.0, 'phase': 'Phase1(NDCG)'}]
     for r in trial_results:
         all_results.append({**r, 'phase': 'Phase2'})
     overall_best = max(all_results, key=lambda x: x['roi'])
@@ -436,17 +560,15 @@ def main(
 if __name__ == "__main__":
     import argparse
     parser = argparse.ArgumentParser(description="全候補特徴量の組み合わせ最適化（2段階ハイブリッド探索）")
-    parser.add_argument("--phase1-seeds",  type=int, default=5,   help="Phase1のシード数")
-    parser.add_argument("--phase1-inner",  type=int, default=50,  help="Phase1の内部Optuna試行数")
-    parser.add_argument("--phase2-trials", type=int, default=60,  help="Phase2のOuter試行数")
-    parser.add_argument("--phase2-seeds",  type=int, default=10,  help="Phase2のシード数")
-    parser.add_argument("--phase2-inner",  type=int, default=80,  help="Phase2の内部Optuna試行数")
-    parser.add_argument("--phase2-jobs",   type=int, default=2,   help="Phase2のOptuna並列試行数")
-    parser.add_argument("--reject-k",      type=float, default=1.0,  help="Phase1打ち切り閾値（ベースラインstdの倍率: best_roi - k×std 未満で打ち切り）")
+    parser.add_argument("--phase1-seeds",  type=int,   default=5,   help="Phase1のシード数（評価指標: NDCG@3）")
+    parser.add_argument("--phase2-trials", type=int,   default=60,  help="Phase2のOuter試行数")
+    parser.add_argument("--phase2-seeds",  type=int,   default=10,  help="Phase2のシード数")
+    parser.add_argument("--phase2-inner",  type=int,   default=80,  help="Phase2の内部Optuna試行数（評価指標: ROI）")
+    parser.add_argument("--phase2-jobs",   type=int,   default=2,   help="Phase2のOptuna並列試行数")
+    parser.add_argument("--reject-k",      type=float, default=1.0, help="Phase1打ち切り閾値（best_ndcg - k×std 未満で打ち切り）")
     args = parser.parse_args()
     main(
         phase1_seeds=args.phase1_seeds,
-        phase1_inner=args.phase1_inner,
         phase2_trials=args.phase2_trials,
         phase2_seeds=args.phase2_seeds,
         phase2_inner=args.phase2_inner,
