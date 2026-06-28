@@ -380,6 +380,11 @@ def preprocess_data(raw_data: list[dict]) -> tuple[pd.DataFrame, list[int]]:
     # ばんえい競馬（venue=65: 帯広）を除外 — サラブレッドと別競技のため混入させない
     df = df[df["venue_code"].astype(str) != "65"].copy()
 
+    # 障害競走を除外 — 飛越あり・タイム単位が全く異なりprev_time_diff等が崩壊する
+    # 識別方法: レース内の最短タイムが160秒超（平場最長3200mでも約200s以内）
+    min_time = df.groupby("race_id")["time"].transform("min")
+    df = df[min_time <= 160].copy()
+
     # スピード指数（venue_code が必要なためここで計算）
     df = calculate_speed_index(df)
 
