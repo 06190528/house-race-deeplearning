@@ -43,6 +43,9 @@ from analytical_aI.data.feature_engineering import (
     calculate_prev_track_type_match,
     calculate_race_class_features,
     calculate_omega_features,
+    calculate_horse_weight_trend,
+    extract_race_number,
+    load_race_grade,
     # calculate_popularity_rank_diff,  # combo search 非採用（20260516）
 )
 
@@ -195,11 +198,12 @@ ALL_CANDIDATE_COLS = [
     "horse_quality_win_rate_relative",
     "horse_avg_race_level",
     "class_uplift",
-    # combo search 新規候補（20260523）: keibalab Ω指数
-    "omega_score",
-    "omega_score_relative",
-    "omega_score_rank",
-    "omega_mark",
+    # combo search 新規候補（20260711）: 体重トレンド・レース番号・前走オッズ履歴・レース格
+    "horse_weight_trend",
+    "race_number",
+    "race_grade",
+    # omega_score は keibalab スクレイプ未完（15k/87k = 18%）のため除外
+    # "omega_score", "omega_score_relative", "omega_score_rank", "omega_mark",
 ]
 
 
@@ -366,6 +370,11 @@ def preprocess_data(raw_data: list[dict]) -> tuple[pd.DataFrame, list[int]]:
 
     # keibalab Ω指数特徴量
     df = calculate_omega_features(df)
+
+    # 20260711 新候補
+    df["horse_weight_trend"] = calculate_horse_weight_trend(df)
+    df["race_number"]        = extract_race_number(df)
+    df["race_grade"]         = load_race_grade(df)
 
     # 以下は combo search（20260516）で非採用のため無効化
     # df["popularity_rank_diff"] = calculate_popularity_rank_diff(df)

@@ -56,11 +56,12 @@ FIXED_FEATURES = FEATURE_COLS
 #   avg_time_gap_normalized, race_last3f_zscore, horse_fast_close_rank_ratio, horse_slow_close_rank_ratio
 #   horse_venue_win_rate, horse_venue_win_rate_relative（combo_remaining で Round1 改善なし）
 NEW_CANDIDATES = [
-    # keibalab Ω指数（20260523）
-    "omega_score",
-    "omega_score_relative",
-    "omega_score_rank",
-    "omega_mark",
+    # 20260711 新候補: 体重トレンド・レース番号・前走オッズ履歴・レース格
+    "horse_weight_trend",
+    "race_number",
+    "prev_odds_expanding",
+    "race_grade",
+    # omega_score は keibalab スクレイプ未完（15k/87k = 18%）のため除外
 ]
 
 CANDIDATE_FEATURES = ALL_CANDIDATE_COLS

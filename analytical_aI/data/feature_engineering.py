@@ -1526,3 +1526,46 @@ def calculate_prev_track_type_match(df: pd.DataFrame) -> pd.Series:
     match = (work_sorted["track_type"] == prev_track).astype(float)
     match[prev_track.isna()] = np.nan
     return pd.Series(match.values, index=work_sorted.index).reindex(df.index)
+
+
+def calculate_horse_weight_trend(df: pd.DataFrame) -> pd.Series:
+    """
+    直近3走の馬体重トレンド（1走前 - 3走前）/ 2。
+    正 = 増加傾向、負 = 減少傾向（絞れている）。
+    2走分以上データがない場合は NaN。
+    """
+    if "horse_id" not in df.columns or "horse_weight" not in df.columns:
+        return pd.Series(np.nan, index=df.index)
+    work = df[["horse_id", "race_id", "horse_weight"]].copy()
+    work["horse_weight"] = pd.to_numeric(work["horse_weight"], errors="coerce")
+    work_sorted = work.sort_values(["horse_id", "race_id"])
+    prev1 = work_sorted.groupby("horse_id")["horse_weight"].shift(1)
+    prev3 = work_sorted.groupby("horse_id")["horse_weight"].shift(3)
+    trend = (prev1 - prev3) / 2
+    return pd.Series(trend.values, index=work_sorted.index).reindex(df.index)
+
+
+def extract_race_number(df: pd.DataFrame) -> pd.Series:
+    """
+    race_id末尾2桁からレース番号（1〜12）を抽出。
+    後半レースほど格が高い傾向（11R・12Rはメインレース）。
+    """
+    return df["race_id"].astype(str).str[-2:].astype(int)
+
+
+def load_race_grade(df: pd.DataFrame) -> pd.Series:
+    """
+    parse_race_grade.py で生成した data/race_grades.json を読み込み、
+    race_id ごとのレース格スコアを返す。
+    0=新馬 1=未勝利 2=1勝 3=2勝 4=3勝 5=OP/特別 6=G3 7=G2 8=G1 9=NAR-A1
+    JSONが存在しない場合は NaN を返す。
+    """
+    import os as _os, json as _json
+    grade_path = _os.path.join(
+        _os.path.dirname(__file__), "..", "..", "data", "race_grades.json"
+    )
+    if not _os.path.exists(grade_path):
+        return pd.Series(np.nan, index=df.index)
+    with open(grade_path, encoding="utf-8") as fh:
+        grade_map = _json.load(fh)
+    return df["race_id"].astype(str).map(grade_map).astype(float)
