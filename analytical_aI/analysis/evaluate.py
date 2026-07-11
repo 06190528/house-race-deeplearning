@@ -13,6 +13,7 @@ if project_root not in sys.path:
     sys.path.append(project_root)
 
 from analytical_aI.config.index import DATA_PATH, TRAIN_RATIO
+from analytical_aI.config.hyperparams import BEST_HP
 from analytical_aI.data.loader import load_and_split_data
 from analytical_aI.data.preprocessor import FEATURE_COLS, CAT_COLS
 
@@ -88,10 +89,7 @@ def run_trial(trial_idx, train_df, unseen_df, available_features, seed):
     model = lgb.LGBMRanker(
         objective="lambdarank", metric="ndcg", boosting_type="gbdt",
         n_estimators=1000, importance_type="gain", random_state=seed, n_jobs=1,
-        # hyperparameter_search（20260521）ベスト: ROI 98.83%（要verify）
-        num_leaves=125, learning_rate=0.013253, min_child_samples=45,
-        feature_fraction=0.5523, bagging_fraction=0.6721, bagging_freq=5,
-        lambda_l1=0.5521, lambda_l2=0.4723,
+        **BEST_HP,
     )
     model.fit(
         X_train, y_train, group=group_train,
@@ -145,13 +143,17 @@ def run_trial(trial_idx, train_df, unseen_df, available_features, seed):
     }
 
 
-def main(n_trials=20, base_seed=42):
-    print("データを読み込み中（1回のみ）...")
+def main(n_trials=20, base_seed=42, exclude_features=None):
+    print("データを読み込み中（1回のみ）...", flush=True)
     train_df, unseen_df = load_and_split_data(DATA_PATH, TRAIN_RATIO)
 
-    available_features = [f for f in FEATURE_COLS if f in train_df.columns]
-    print(f"学習用: {train_df['race_id'].nunique()} レース / 未知データ: {unseen_df['race_id'].nunique()} レース")
-    print(f"試行回数: {n_trials} (並列実行)\n")
+    exclude_set = set(exclude_features or [])
+    available_features = [f for f in FEATURE_COLS if f in train_df.columns and f not in exclude_set]
+    if exclude_set:
+        print(f"除外特徴量（{len(exclude_set)}個）: {sorted(exclude_set)}", flush=True)
+    print(f"使用特徴量: {len(available_features)}個", flush=True)
+    print(f"学習用: {train_df['race_id'].nunique()} レース / 未知データ: {unseen_df['race_id'].nunique()} レース", flush=True)
+    print(f"試行回数: {n_trials} (並列実行)\n", flush=True)
 
     results = [None] * n_trials
     seeds   = [base_seed + i for i in range(n_trials)]
@@ -175,7 +177,8 @@ def main(n_trials=20, base_seed=42):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
-    parser.add_argument("--n-trials", type=int, default=20, help="試行回数（デフォルト: 10）")
-    parser.add_argument("--base-seed", type=int, default=42, help="ベースシード（デフォルト: 42）")
+    parser.add_argument("--n-trials", type=int, default=20)
+    parser.add_argument("--base-seed", type=int, default=42)
+    parser.add_argument("--exclude", nargs="*", default=[], help="除外する特徴量名（スペース区切り）")
     args = parser.parse_args()
-    main(args.n_trials, args.base_seed)
+    main(args.n_trials, args.base_seed, args.exclude)

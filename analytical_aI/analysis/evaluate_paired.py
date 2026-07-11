@@ -30,6 +30,7 @@ import lightgbm as lgb
 from lightgbm.callback import early_stopping, log_evaluation
 
 from analytical_aI.config.index import DATA_PATH, TRAIN_RATIO
+from analytical_aI.config.hyperparams import BEST_HP
 from analytical_aI.data.loader import load_and_split_data
 from analytical_aI.data.preprocessor import FEATURE_COLS, CAT_COLS
 
@@ -79,10 +80,7 @@ def run_single_seed(seed, train_df, unseen_df, features, inner_optuna_trials=200
     model = lgb.LGBMRanker(
         objective="lambdarank", metric="ndcg", boosting_type="gbdt",
         n_estimators=1000, importance_type="gain", random_state=seed, n_jobs=1,
-        # 現行 HP（evaluate.py と同一）
-        num_leaves=77, learning_rate=0.01947, min_child_samples=25,
-        feature_fraction=0.5828, bagging_fraction=0.6519, bagging_freq=2,
-        lambda_l1=0.6557, lambda_l2=0.4292,
+        **BEST_HP,
     )
     model.fit(
         t_df[features], t_df['label'],

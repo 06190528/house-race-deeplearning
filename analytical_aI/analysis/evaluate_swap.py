@@ -29,6 +29,7 @@ if project_root not in sys.path:
     sys.path.append(project_root)
 
 from analytical_aI.config.index import DATA_PATH, TRAIN_RATIO
+from analytical_aI.config.hyperparams import BEST_HP
 from analytical_aI.data.loader import load_and_split_data
 from analytical_aI.data.preprocessor import FEATURE_COLS, CAT_COLS
 
@@ -47,9 +48,7 @@ SWAP_PAIRS = [
 LGBM_PARAMS = dict(
     objective="lambdarank", metric="ndcg", boosting_type="gbdt",
     n_estimators=1000, importance_type="gain", n_jobs=1,
-    num_leaves=125, learning_rate=0.013253, min_child_samples=45,
-    feature_fraction=0.5523, bagging_fraction=0.6721, bagging_freq=5,
-    lambda_l1=0.5521, lambda_l2=0.4723,
+    **BEST_HP,
 )
 
 
