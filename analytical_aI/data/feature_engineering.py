@@ -484,6 +484,7 @@ def calculate_popularity_features(df: pd.DataFrame) -> pd.DataFrame:
     人気順位に関する特徴量を追加する。
     - prev_popularity: 前走の人気順位
     - popularity_change: 今回人気 - 前走人気（マイナス = 評価上昇）
+    - popularity_change_ratio: popularity_change / prev_popularity（相対変化率）
     """
     if "horse_id" not in df.columns or "popularity" not in df.columns:
         return df
@@ -495,6 +496,7 @@ def calculate_popularity_features(df: pd.DataFrame) -> pd.DataFrame:
     prev_pop = work_sorted.groupby("horse_id")["popularity"].shift(1)
     df["prev_popularity"] = prev_pop.reindex(work.index)
     df["popularity_change"] = df["popularity"] - df["prev_popularity"]
+    df["popularity_change_ratio"] = df["popularity_change"] / df["prev_popularity"]
     return df
 
 

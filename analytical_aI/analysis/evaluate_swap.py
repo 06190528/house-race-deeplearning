@@ -43,6 +43,7 @@ SWAP_PAIRS = [
     ("distance_diff",       "distance_diff_ratio",    "B: 距離差 絶対値 → 相対変化率"),
     ("prev_time_diff",      "prev_time_diff_w3",      "C: タイム差 1走 → 3走加重平均"),
     ("prev_rank_ratio",     "prev_rank_ratio_3",      "D: 着順割合 1走 → 3走平均"),
+    ("popularity_change",   "popularity_change_ratio","E: 人気変化 絶対値 → 相対変化率"),
 ]
 
 LGBM_PARAMS = dict(
