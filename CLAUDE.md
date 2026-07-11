@@ -29,7 +29,13 @@ LGBMRanker（LambdaRank）による競馬単勝・複勝回収率最大化。
 2. 実装・評価を実行する（評価は nohup でバックグラウンド）
 3. 結果が出たら `memos/logs/YYYYMMDD_HHMM_*.md` に成果報告を書く
 4. ユーザーが確認・OKを出す
-5. コミット後に `memos/STATUS.md` と `memos/TASKS.md` を更新する
+5. コミット後に以下を更新する:
+   - `memos/STATUS.md`: ベストROI・採用戦略を更新
+   - `memos/TASKS.md`: 完了タスクを「✅ 完了済み」セクションに移動（削除ではなく移動）
+   - `memos/features/dropped.md`: 不採用特徴量を追記
+
+**同じ実験を二度しないために**: 完了タスクは必ず結果付きでTASKS.mdの完了セクションに残す。
+新データ追加時など再実験が必要な場合は「再実験」として新タスクを追加する。
 
 ---
 
