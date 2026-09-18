@@ -45,6 +45,9 @@ functions/scrape/shutubaRawHtmlData/
 functions/scrape/keibalab/omegaRawHtmlData/
 functions/scrape/keibalab/cyokyoRawHtmlData/
 
+# Scraped raw JSON
+functions/scrape/keibaoddsRawJsonData/
+
 # Scraped parsed JSON
 functions/scrape/raceData/
 functions/scrape/shutubaData/
