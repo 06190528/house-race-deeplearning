@@ -55,4 +55,7 @@ functions/scrape/keibalab/omegaData/
 functions/scrape/keibalab/cyokyoData/
 
 # ID mapping cache
-functions/scrape/keibalab/netkeiba_to_keibalab_id.json
+functions/scrape/keibalab/netkeiba_to_keibalab_id.json/loop_state/
+/runs/
+/loop_state/
+/runs/

@@ -1,0 +1,38 @@
+{
+  "permissions": {
+    "defaultMode": "dontAsk",
+    "allow": [
+      "Read",
+      "Grep",
+      "Glob",
+      "Edit(//Users/kitano/pj/house-race-loop/analytical_aI/data/feature_engineering.py)",
+      "Edit(//Users/kitano/pj/house-race-loop/analytical_aI/data/preprocessor.py)",
+      "Write(//Users/kitano/pj/house-race-loop/memos/loop/request.json)",
+      "Bash(.venv/bin/python3 -m py_compile:*)",
+      "Bash(git diff:*)",
+      "Bash(git status:*)"
+    ],
+    "deny": [
+      "Bash(git push:*)",
+      "Bash(git commit:*)",
+      "Bash(git reset:*)",
+      "Bash(git checkout:*)",
+      "Bash(rm:*)",
+      "Bash(mv:*)",
+      "Bash(curl:*)",
+      "Bash(wget:*)",
+      "Bash(sudo:*)",
+      "Read(//Users/kitano/.ssh/**)",
+      "Read(//Users/kitano/.env*)",
+      "Edit(//Users/kitano/pj/house-race-deeplearning/**)",
+      "Write(//Users/kitano/pj/house-race-deeplearning/**)",
+      "Edit(//Users/kitano/pj/house-race-loop/loop/**)",
+      "Edit(//Users/kitano/pj/house-race-loop/analytical_aI/analysis/**)",
+      "Edit(//Users/kitano/pj/house-race-loop/data/**)",
+      "Write(//Users/kitano/pj/house-race-loop/data/**)",
+      "Edit(//Users/kitano/pj/house-race-loop/functions/**)",
+      "Write(//Users/kitano/pj/house-race-loop/functions/**)"
+    ]
+  },
+  "disableAllHooks": true
+}
