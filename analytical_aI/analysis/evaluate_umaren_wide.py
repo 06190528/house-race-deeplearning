@@ -31,6 +31,7 @@ from analytical_aI.config.index import DATA_PATH, TRAIN_RATIO
 from analytical_aI.config.hyperparams import BEST_HP
 from analytical_aI.data.loader import load_and_split_data
 from analytical_aI.data.preprocessor import FEATURE_COLS, CAT_COLS
+from analytical_aI.data.chrono import chrono_races
 
 optuna.logging.set_verbosity(optuna.logging.WARNING)
 
@@ -211,7 +212,7 @@ def run_trial(trial_idx: int, train_df: pd.DataFrame, unseen_df: pd.DataFrame,
               features: list, seed: int,
               umaren_payoffs: dict, wide_payoffs: dict) -> dict:
 
-    unique_races = sorted(train_df["race_id"].unique())
+    unique_races = chrono_races(train_df)
     split_idx    = int(len(unique_races) * 0.8)
     t_df = train_df[train_df["race_id"].isin(set(unique_races[:split_idx]))].copy()
     v_df = train_df[train_df["race_id"].isin(set(unique_races[split_idx:]))].copy()
@@ -237,7 +238,7 @@ def run_trial(trial_idx: int, train_df: pd.DataFrame, unseen_df: pd.DataFrame,
     # ペア確率・払い戻しを持つ DataFrame を1回だけ構築（Optuna外）
     pair_df = build_pair_df(df, umaren_payoffs, wide_payoffs)
 
-    all_races  = sorted(df["race_id"].unique())
+    all_races  = chrono_races(df)
     split      = len(all_races) // 2
     opt_races  = set(all_races[:split])
     test_races = set(all_races[split:])

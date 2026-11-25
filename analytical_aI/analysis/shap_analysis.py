@@ -23,6 +23,7 @@ from analytical_aI.config.index import DATA_PATH, TRAIN_RATIO
 from analytical_aI.config.hyperparams import BEST_HP
 from analytical_aI.data.loader import load_and_split_data
 from analytical_aI.data.preprocessor import FEATURE_COLS, CAT_COLS
+from analytical_aI.data.chrono import chrono_races
 
 
 def main(seed: int = 42):
@@ -33,7 +34,7 @@ def main(seed: int = 42):
     print(f"  特徴量: {len(features)} 個", flush=True)
 
     # 学習/検証分割
-    unique_races = sorted(train_df["race_id"].unique())
+    unique_races = chrono_races(train_df)
     split_idx = int(len(unique_races) * 0.8)
     t_df = train_df[train_df["race_id"].isin(set(unique_races[:split_idx]))].copy()
     v_df = train_df[train_df["race_id"].isin(set(unique_races[split_idx:]))].copy()

@@ -273,10 +273,6 @@ def preprocess_data(raw_data: list[dict]) -> tuple[pd.DataFrame, list[int]]:
         if col in df.columns:
             df[col] = pd.to_numeric(df[col], errors="coerce")
 
-    df["jockey_win_rate"] = calculate_jockey_win_rate(df)
-
-    df["label"] = df["rank"].apply(_get_relevance_score)
-
     # race_dates.json から date カラムを付与（days_since_last_race の計算に必要）
     _dates_path = Path(__file__).parent.parent.parent / "data" / "race_dates.json"
     if _dates_path.exists():
@@ -286,6 +282,11 @@ def preprocess_data(raw_data: list[dict]) -> tuple[pd.DataFrame, list[int]]:
         df["date"] = pd.to_datetime(
             df["race_id"].astype(str).map(_race_dates), format="%Y%m%d", errors="coerce"
         )
+    assert df["date"].notna().all(), "date が NaT の行がある（race_dates.json に無い race_id）"
+
+    df["jockey_win_rate"] = calculate_jockey_win_rate(df)
+
+    df["label"] = df["rank"].apply(_get_relevance_score)
 
     df = df[df["odds"].notna() & (df["odds"] > 0)].copy()
     df.dropna(subset=["rank", "horse_number"], inplace=True)

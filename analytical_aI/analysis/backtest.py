@@ -14,6 +14,7 @@ if project_root not in sys.path:
 from analytical_aI.config.index import DATA_PATH, MODELS_DIR, TRAIN_RATIO
 from analytical_aI.data.loader import load_and_split_data
 from analytical_aI.data.preprocessor import FEATURE_COLS
+from analytical_aI.data.chrono import chrono_races
 
 # ログを少し静かにする（Optunaの出力が多すぎるのを防ぐ）
 optuna.logging.set_verbosity(optuna.logging.WARNING)
@@ -84,7 +85,7 @@ def main():
     total_races = df_untouched['race_id'].nunique()
 
     # race_id 昇順でソートし、前半50%をOptuna用、後半50%をテスト用に分割
-    all_races = sorted(df_untouched['race_id'].unique())
+    all_races = chrono_races(df_untouched)
     split = len(all_races) // 2
     df_optuna = df_untouched[df_untouched['race_id'].isin(all_races[:split])]
     df_test   = df_untouched[df_untouched['race_id'].isin(all_races[split:])]

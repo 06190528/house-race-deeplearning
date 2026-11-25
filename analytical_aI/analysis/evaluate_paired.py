@@ -33,6 +33,7 @@ from analytical_aI.config.index import DATA_PATH, TRAIN_RATIO
 from analytical_aI.config.hyperparams import BEST_HP
 from analytical_aI.data.loader import load_and_split_data
 from analytical_aI.data.preprocessor import FEATURE_COLS, CAT_COLS
+from analytical_aI.data.chrono import chrono_races
 
 optuna.logging.set_verbosity(optuna.logging.WARNING)
 
@@ -68,7 +69,7 @@ def calculate_roi(df, bet_threshold, win_rate_threshold, race_budget=100):
 
 def run_single_seed(seed, train_df, unseen_df, features, inner_optuna_trials=200):
     """1 seed でモデル学習 → ROI を返す（evaluate.py と同一構造）"""
-    unique_races = sorted(train_df['race_id'].unique())
+    unique_races = chrono_races(train_df)
     split_idx    = int(len(unique_races) * 0.8)
     train_races  = set(unique_races[:split_idx])
     val_races    = set(unique_races[split_idx:])
@@ -98,7 +99,7 @@ def run_single_seed(seed, train_df, unseen_df, features, inner_optuna_trials=200
         lambda x: softmax(x.values))
     df['expected_value'] = df['predicted_win_rate'] * df['odds']
 
-    all_races  = sorted(df['race_id'].unique())
+    all_races  = chrono_races(df)
     split      = len(all_races) // 2
     df_optuna  = df[df['race_id'].isin(all_races[:split])]
     df_test    = df[df['race_id'].isin(all_races[split:])]

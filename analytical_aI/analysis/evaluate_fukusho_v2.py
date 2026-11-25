@@ -32,6 +32,7 @@ from analytical_aI.config.index import DATA_PATH, TRAIN_RATIO
 from analytical_aI.config.hyperparams import BEST_HP
 from analytical_aI.data.loader import load_and_split_data
 from analytical_aI.data.preprocessor import FEATURE_COLS, CAT_COLS
+from analytical_aI.data.chrono import chrono_races
 
 optuna.logging.set_verbosity(optuna.logging.WARNING)
 
@@ -164,7 +165,7 @@ def run_trial(trial_idx: int, train_df: pd.DataFrame, unseen_df: pd.DataFrame,
               features: list[str], seed: int,
               fukusho_payoffs: dict[str, dict[int, float]]) -> dict:
 
-    unique_races = sorted(train_df["race_id"].unique())
+    unique_races = chrono_races(train_df)
     split_idx = int(len(unique_races) * 0.8)
     t_df = train_df[train_df["race_id"].isin(set(unique_races[:split_idx]))].copy()
     v_df = train_df[train_df["race_id"].isin(set(unique_races[split_idx:]))].copy()
@@ -208,7 +209,7 @@ def run_trial(trial_idx: int, train_df: pd.DataFrame, unseen_df: pd.DataFrame,
     )
     df["avg_fukusho_payoff"] = df["race_id"].map(avg_map).fillna(2.0)
 
-    all_races = sorted(df["race_id"].unique())
+    all_races = chrono_races(df)
     split = len(all_races) // 2
     df_optuna = df[df["race_id"].isin(all_races[:split])]
     df_test   = df[df["race_id"].isin(all_races[split:])]

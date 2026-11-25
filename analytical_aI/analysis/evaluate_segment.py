@@ -27,6 +27,7 @@ from analytical_aI.config.index import DATA_PATH, TRAIN_RATIO
 from analytical_aI.config.hyperparams import BEST_HP
 from analytical_aI.data.loader import load_and_split_data
 from analytical_aI.data.preprocessor import FEATURE_COLS, CAT_COLS
+from analytical_aI.data.chrono import chrono_races
 
 optuna.logging.set_verbosity(optuna.logging.WARNING)
 
@@ -59,7 +60,7 @@ def calculate_roi(df, bet_threshold, win_rate_threshold, race_budget=100):
 
 def train_and_predict(seg_train_df, seg_unseen_df, available_features, seed):
     """1セグメント分の学習・予測を行い、スコア付き unseen_df を返す。"""
-    unique_races = sorted(seg_train_df['race_id'].unique())
+    unique_races = chrono_races(seg_train_df)
     split_idx = int(len(unique_races) * 0.8)
     train_races = set(unique_races[:split_idx])
     val_races   = set(unique_races[split_idx:])
@@ -121,7 +122,7 @@ def run_trial(trial_idx, train_df, unseen_df, available_features, seed):
     unseen_valid = unseen_df[unseen_df['track_type'].isin(valid_types)]
 
     # unseen 全体の前半/後半分割（レース順）
-    all_unseen_races = sorted(unseen_df['race_id'].unique())
+    all_unseen_races = chrono_races(unseen_df)
     split = len(all_unseen_races) // 2
     optuna_races = set(all_unseen_races[:split])
     test_races   = set(all_unseen_races[split:])

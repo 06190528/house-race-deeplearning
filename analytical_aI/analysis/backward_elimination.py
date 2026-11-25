@@ -23,6 +23,7 @@ from analytical_aI.config.index import DATA_PATH, TRAIN_RATIO
 from analytical_aI.config.hyperparams import BEST_HP
 from analytical_aI.data.loader import load_and_split_data
 from analytical_aI.data.preprocessor import FEATURE_COLS, CAT_COLS
+from analytical_aI.data.chrono import chrono_races
 
 # SHAP下位9特徴量（rank 18〜26）、track_typeは最後
 REMOVAL_CANDIDATES = [
@@ -53,7 +54,7 @@ def ndcg_at_k(labels, scores, k=3):
 
 
 def eval_features(train_df, unseen_df, features, seed):
-    unique_races = sorted(train_df["race_id"].unique())
+    unique_races = chrono_races(train_df)
     split_idx = int(len(unique_races) * 0.8)
     t_df = train_df[train_df["race_id"].isin(set(unique_races[:split_idx]))].copy()
     v_df = train_df[train_df["race_id"].isin(set(unique_races[split_idx:]))].copy()

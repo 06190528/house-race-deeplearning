@@ -12,6 +12,7 @@ if project_root not in sys.path:
 from analytical_aI.config.index import DATA_PATH, MODELS_DIR, TRAIN_RATIO
 from analytical_aI.data.loader import load_and_split_data
 from analytical_aI.data.preprocessor import FEATURE_COLS, CAT_COLS
+from analytical_aI.data.chrono import chrono_races
 
 
 
@@ -28,7 +29,7 @@ def main():
     # --- Step 2: 時系列分割（レース単位・古い順に 80% Train / 20% Val）---
     print("\n2. 時系列分割を行います（race_id 昇順で 80/20）...")
 
-    unique_races = sorted(df['race_id'].unique())
+    unique_races = chrono_races(df)
     split_idx = int(len(unique_races) * 0.8)
 
     train_races = unique_races[:split_idx]

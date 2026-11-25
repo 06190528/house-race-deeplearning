@@ -6,6 +6,7 @@ from pathlib import Path
 import pandas as pd
 
 from .preprocessor import preprocess_data
+from .chrono import split_by_date
 
 _CACHE_DIR = Path(__file__).parent.parent.parent / "data" / "cache"
 _CACHE_FILE = _CACHE_DIR / "preprocessed.pkl"
@@ -141,7 +142,7 @@ def load_and_preprocess_data(data_path: str, use_cache: bool = True) -> tuple[pd
 
 def load_and_split_data(data_path: str, train_ratio: float = 0.8) -> tuple[pd.DataFrame, pd.DataFrame]:
     """
-    全データを一括で前処理したあと、race_id昇順でtrain/unseenに分割して返す。
+    全データを一括で前処理したあと、日付順（同日は同じ側）でtrain/unseenに分割して返す。
     騎手勝率は shift(1) ベースのローリング集計のため全データで一括処理してよい。
 
     Returns:
@@ -151,11 +152,7 @@ def load_and_split_data(data_path: str, train_ratio: float = 0.8) -> tuple[pd.Da
     if df.empty:
         return pd.DataFrame(), pd.DataFrame()
 
-    unique_races = sorted(df['race_id'].unique())
-    split_idx    = int(len(unique_races) * train_ratio)
-
-    train_df  = df[df['race_id'].isin(unique_races[:split_idx])].copy()
-    unseen_df = df[df['race_id'].isin(unique_races[split_idx:])].copy()
+    train_df, unseen_df = split_by_date(df, train_ratio)
 
     print(f"> 学習用: {train_df['race_id'].nunique()} レース / 未知データ: {unseen_df['race_id'].nunique()} レース")
     return train_df, unseen_df
