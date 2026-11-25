@@ -1,4 +1,5 @@
 import pandas as pd
+from pathlib import Path
 
 from analytical_aI.data.feature_engineering import (
     calculate_jockey_win_rate,
@@ -31,12 +32,16 @@ from analytical_aI.data.feature_engineering import (
     calculate_jockey_recent_win_rate,
     calculate_sire_track_type_win_rate,
     calculate_jockey_changed,
+    calculate_jockey_change_upgrade,
     calculate_horse_place_rate,
     calculate_corner_chase,
     calculate_prev_odds_expanding,
     calculate_frame_track_win_rate,
+    calculate_frame_course_bias,
+    calculate_load_ratio_bucket,
     calculate_horse_prize_expanding,
     calculate_season_features,
+    calculate_seasonal_interaction_features,
     calculate_horse_career_count,
     calculate_jockey_distance_win_rate,
     calculate_trainer_distance_win_rate,
@@ -44,6 +49,8 @@ from analytical_aI.data.feature_engineering import (
     calculate_race_class_features,
     calculate_omega_features,
     calculate_horse_weight_trend,
+    calculate_horse_weight_trend_3m,
+    calculate_horse_weight_trend_weighted,
     extract_race_number,
     load_race_grade,
     # calculate_popularity_rank_diff,  # combo search 非採用（20260516）
@@ -116,7 +123,7 @@ ALL_CANDIDATE_COLS = [
     # combo search 20260515 不採用（venue_code/popularity_change は採用済み）
     # "trainer_win_rate_expanding",
     # "trainer_win_rate_expanding_relative",
-    # "running_style_score",
+    # "running_style_score",  # 20260920再検証も不採用（Phase1 NDCG@3は改善したがPhase2 ROIは悪化。logs/nohup_combo_domain_batch1_phase2_20260920.out）
     # "prev_popularity",
     # "jockey_trainer_win_rate",
     "venue_code",
@@ -198,12 +205,39 @@ ALL_CANDIDATE_COLS = [
     "horse_quality_win_rate_relative",
     "horse_avg_race_level",
     "class_uplift",
-    # combo search 新規候補（20260711）: 体重トレンド・レース番号・前走オッズ履歴・レース格
+    # combo search 新規候補（20260711）: 全不採用
     "horse_weight_trend",
     "race_number",
     "race_grade",
+    # 新候補（20260713）: 母父産駒勝率
+    "maternal_sire_win_rate_expanding",
+    "maternal_sire_win_rate_expanding_relative",
     # omega_score は keibalab スクレイプ未完（15k/87k = 18%）のため除外
     # "omega_score", "omega_score_relative", "omega_score_rank", "omega_mark",
+    # 新候補（20260920）: ドメイン知識由来（乗り替わりの質） 不採用（ROI 89.07% < 91.10%, logs/20260920_1200_jockey_change_upgrade.md）
+    # "jockey_change_upgrade",
+    # 新候補（20260920）: ドメイン知識由来（父馬×馬場状態・距離短縮・コース、枠×コース、斤量比binning）
+    # 全て不採用（Phase1で sire_track_condition系・load_ratio_bucket 非選出、Phase2で残り4つもROI悪化）
+    # logs/nohup_combo_domain_batch1_phase1only_20260920.out, logs/nohup_combo_domain_batch1_phase2_20260920.out
+    # "sire_track_condition_win_rate",
+    # "sire_track_condition_win_rate_relative",
+    # "sire_distance_shorten_win_rate",
+    # "sire_distance_shorten_win_rate_relative",
+    # "sire_course_win_rate",
+    # "sire_course_win_rate_relative",
+    # "frame_course_win_rate",
+    # "frame_course_win_rate_relative",
+    # "load_ratio_bucket",
+    # 新候補（20260921）: 体重遷移（3ヶ月ウィンドウ回帰版） 不採用（ROI 89.35% < 91.10%, logs/nohup_combo_weight_trend_3m_20260921.out）
+    # "horse_weight_trend_3m",
+    # 新候補（20260921）: 体重遷移（3ヶ月ウィンドウ・指数重み付け回帰版） 不採用（ROI 89.47% < 91.10%, logs/nohup_combo_weight_trend_weighted_20260921.out）
+    # "horse_weight_trend_weighted",
+    # 新候補（20260921）: 季節×性別・季節×馬齢の交互作用（「夏は牝馬」「3歳馬の夏季斤量恩恵」）
+    # 不採用（ROI 90.00%/89.93% < 91.10%, logs/20260921_1216_seasonal_interaction_rejected_and_leak_bug.md）
+    # "sex_summer_win_rate",
+    # "sex_summer_win_rate_relative",
+    # "age3_summer_win_rate",
+    # "age3_summer_win_rate_relative",
 ]
 
 
@@ -243,12 +277,23 @@ def preprocess_data(raw_data: list[dict]) -> tuple[pd.DataFrame, list[int]]:
 
     df["label"] = df["rank"].apply(_get_relevance_score)
 
+    # race_dates.json から date カラムを付与（days_since_last_race の計算に必要）
+    _dates_path = Path(__file__).parent.parent.parent / "data" / "race_dates.json"
+    if _dates_path.exists():
+        import json as _json
+        with open(_dates_path) as _f:
+            _race_dates = _json.load(_f)
+        df["date"] = pd.to_datetime(
+            df["race_id"].astype(str).map(_race_dates), format="%Y%m%d", errors="coerce"
+        )
+
     df = df[df["odds"].notna() & (df["odds"] > 0)].copy()
     df.dropna(subset=["rank", "horse_number"], inplace=True)
     df["rank"] = df["rank"].astype(int)
 
     df["last_3f_zscore"] = calculate_last3f_zscore(df)
     df["load_ratio"] = df["weight_carried"] / df["horse_weight"]
+    df["load_ratio_bucket"] = calculate_load_ratio_bucket(df)
     df["field_size"] = df.groupby("race_id")["race_id"].transform("count")
     df["avg_odds"] = df.groupby("race_id")["odds"].transform("mean")
     df["jockey_track_win_rate"] = calculate_jockey_track_win_rate(df)
@@ -350,14 +395,19 @@ def preprocess_data(raw_data: list[dict]) -> tuple[pd.DataFrame, list[int]]:
 
     # 新規特徴量（combo search 20260517夜）
     df["jockey_changed"]          = calculate_jockey_changed(df)
+    df["jockey_change_upgrade"]   = calculate_jockey_change_upgrade(df)
     df["horse_place_rate_expanding"] = calculate_horse_place_rate(df)
     df["corner_chase_expanding"]  = calculate_corner_chase(df)
     df["prev_odds_expanding"]     = calculate_prev_odds_expanding(df)
     df = calculate_frame_track_win_rate(df)
     df["horse_prize_expanding"]   = calculate_horse_prize_expanding(df)
 
+    # 新規候補（20260920）: ドメイン知識由来（枠×コース形状バイアス）
+    df = calculate_frame_course_bias(df)
+
     # 新規特徴量（combo search 20260522）
     df = calculate_season_features(df)
+    df = calculate_seasonal_interaction_features(df)
     df["horse_career_count"]      = calculate_horse_career_count(df)
     df = calculate_jockey_distance_win_rate(df)
     df = calculate_trainer_distance_win_rate(df)
@@ -371,10 +421,14 @@ def preprocess_data(raw_data: list[dict]) -> tuple[pd.DataFrame, list[int]]:
     # keibalab Ω指数特徴量
     df = calculate_omega_features(df)
 
-    # 20260711 新候補
+    # 20260711 新候補（combo search v2 で全不採用）
     df["horse_weight_trend"] = calculate_horse_weight_trend(df)
+    df["horse_weight_trend_3m"] = calculate_horse_weight_trend_3m(df)
+    df["horse_weight_trend_weighted"] = calculate_horse_weight_trend_weighted(df)
     df["race_number"]        = extract_race_number(df)
     df["race_grade"]         = load_race_grade(df)
+
+    # 気象特徴量（JMA）: combo search v3 で全候補不採用（20260713）のため除外
 
     # 以下は combo search（20260516）で非採用のため無効化
     # df["popularity_rank_diff"] = calculate_popularity_rank_diff(df)

@@ -933,57 +933,112 @@ def calculate_sire_features(df: pd.DataFrame) -> pd.DataFrame:
     pedigree.json から血統情報を結合し、以下の特徴量を計算する。
 
     静的特徴量（リークなし）:
-      - sire_bloodline       : 父系統カテゴリ（Roberto系, Mr. Prospector系 etc.）
-      - maternal_sire_bloodline: 母父系統カテゴリ
+      - sire_bloodline            : 父系統カテゴリ
+      - maternal_sire_bloodline   : 母父系統カテゴリ
 
     動的特徴量（expanding + shift(1) でリーク防止）:
-      - sire_win_rate_expanding          : 父馬産駒の通算勝率
-      - sire_win_rate_expanding_relative : レース内相対値
+      - sire_win_rate_expanding              : 父馬産駒の通算勝率
+      - sire_win_rate_expanding_relative     : レース内相対値
+      - maternal_sire_win_rate_expanding     : 母父産駒の通算勝率
+      - maternal_sire_win_rate_expanding_relative : レース内相対値
     """
     pedigree = _load_pedigree()
     if not pedigree or "horse_id" not in df.columns:
-        df["sire_bloodline"]                 = np.nan
-        df["maternal_sire_bloodline"]        = np.nan
-        df["sire_win_rate_expanding"]        = np.nan
-        df["sire_win_rate_expanding_relative"] = np.nan
+        df["sire_bloodline"]                          = np.nan
+        df["maternal_sire_bloodline"]                 = np.nan
+        df["sire_win_rate_expanding"]                 = np.nan
+        df["sire_win_rate_expanding_relative"]        = np.nan
+        df["maternal_sire_win_rate_expanding"]        = np.nan
+        df["maternal_sire_win_rate_expanding_relative"] = np.nan
         return df
 
-    # horse_id → sire_id, bloodlines を対応付け（dict直参照でlambdaより高速）
     horse_ids = df["horse_id"].astype(str)
-    sire_id_map   = {k: v.get("sire_id")               for k, v in pedigree.items() if v}
-    sire_bl_map   = {k: v.get("sire_bloodline")         for k, v in pedigree.items() if v}
-    mat_sire_map  = {k: v.get("maternal_sire_bloodline") for k, v in pedigree.items() if v}
-    df["sire_id"]               = horse_ids.map(sire_id_map)
-    df["sire_bloodline"]        = horse_ids.map(sire_bl_map)
-    df["maternal_sire_bloodline"] = horse_ids.map(mat_sire_map)
+    sire_id_map         = {k: v.get("sire_id")                for k, v in pedigree.items() if v}
+    sire_bl_map         = {k: v.get("sire_bloodline")          for k, v in pedigree.items() if v}
+    mat_sire_id_map     = {k: v.get("maternal_sire_id")        for k, v in pedigree.items() if v}
+    mat_sire_bl_map     = {k: v.get("maternal_sire_bloodline") for k, v in pedigree.items() if v}
 
-    # sire_bloodline をカテゴリ型に
-    df["sire_bloodline"]          = df["sire_bloodline"].astype("category")
-    df["maternal_sire_bloodline"] = df["maternal_sire_bloodline"].astype("category")
+    df["sire_id"]                 = horse_ids.map(sire_id_map)
+    df["maternal_sire_id"]        = horse_ids.map(mat_sire_id_map)
+    df["sire_bloodline"]          = horse_ids.map(sire_bl_map).astype("category")
+    df["maternal_sire_bloodline"] = horse_ids.map(mat_sire_bl_map).astype("category")
 
-    # 父馬産駒の expanding 勝率（sire_id × race_id の時系列）
-    if df["sire_id"].notna().sum() > 0:
-        C = 3.0
-        work = df[["sire_id", "race_id", "rank"]].copy()
-        work["is_win"] = np.where(work["rank"].notna(), (work["rank"] == 1).astype(float), np.nan)
-        global_mean = work["is_win"].mean()
+    C = 3.0
+    work_base = df[["race_id", "rank"]].copy()
+    work_base["is_win"] = np.where(
+        work_base["rank"].notna(), (work_base["rank"] == 1).astype(float), np.nan
+    )
+    global_mean = work_base["is_win"].mean()
 
-        work_sorted = work.sort_values(["sire_id", "race_id"])
-        rides = work_sorted.groupby("sire_id").cumcount()
-        _sh  = work_sorted.groupby("sire_id")["is_win"].shift(1).fillna(0)
-        wins = _sh.groupby(work_sorted["sire_id"]).cumsum()
+    def _expanding_win_rate(id_col: str) -> "pd.Series":
+        work = pd.concat([df[[id_col, "race_id"]], work_base["is_win"]], axis=1).copy()
+        work = work[work[id_col].notna()]
+        if work.empty:
+            return pd.Series(np.nan, index=df.index)
+        work_sorted = work.sort_values([id_col, "race_id"])
+        rides = work_sorted.groupby(id_col).cumcount()
+        _sh   = work_sorted.groupby(id_col)["is_win"].shift(1).fillna(0)
+        wins  = _sh.groupby(work_sorted[id_col]).cumsum()
         result = (wins + C * global_mean) / (rides + C)
-        df["sire_win_rate_expanding"] = pd.Series(result.values, index=work_sorted.index).reindex(df.index)
-    else:
-        df["sire_win_rate_expanding"] = np.nan
+        return pd.Series(result.values, index=work_sorted.index).reindex(df.index)
 
-    df["sire_win_rate_expanding_relative"] = (
-        df["sire_win_rate_expanding"]
-        - df.groupby("race_id")["sire_win_rate_expanding"].transform("mean")
+    df["sire_win_rate_expanding"]          = _expanding_win_rate("sire_id")
+    df["maternal_sire_win_rate_expanding"] = _expanding_win_rate("maternal_sire_id")
+
+    for src, dst in [
+        ("sire_win_rate_expanding",          "sire_win_rate_expanding_relative"),
+        ("maternal_sire_win_rate_expanding", "maternal_sire_win_rate_expanding_relative"),
+    ]:
+        df[dst] = df[src] - df.groupby("race_id")[src].transform("mean")
+
+    def _expanding_win_rate_grouped(id_col: str, group_col: str, c: float) -> "pd.Series":
+        if group_col not in df.columns:
+            return pd.Series(np.nan, index=df.index)
+        work = pd.concat([df[[id_col, group_col, "race_id"]], work_base["is_win"]], axis=1).copy()
+        work = work[work[id_col].notna() & work[group_col].notna()]
+        if work.empty:
+            return pd.Series(np.nan, index=df.index)
+        work_sorted = work.sort_values([id_col, group_col, "race_id"])
+        rides = work_sorted.groupby([id_col, group_col]).cumcount()
+        _sh   = work_sorted.groupby([id_col, group_col])["is_win"].shift(1).fillna(0)
+        wins  = _sh.groupby([work_sorted[id_col], work_sorted[group_col]]).cumsum()
+        result = (wins + c * global_mean) / (rides + c)
+        return pd.Series(result.values, index=work_sorted.index).reindex(df.index)
+
+    # 新規候補（20260920）: 父馬×馬場状態（重馬場適性）
+    df["sire_track_condition_win_rate"] = _expanding_win_rate_grouped("sire_id", "track_condition", c=5.0)
+    df["sire_track_condition_win_rate_relative"] = (
+        df["sire_track_condition_win_rate"]
+        - df.groupby("race_id")["sire_track_condition_win_rate"].transform("mean")
     )
 
-    # sire_id は中間計算用なので削除
-    df.drop(columns=["sire_id"], inplace=True)
+    # 新規候補（20260920）: 父馬×距離短縮ローテーション
+    if "distance_diff" in df.columns:
+        df["__is_shorten"] = np.where(
+            df["distance_diff"].notna(), (df["distance_diff"] < 0).astype(float), np.nan
+        )
+    else:
+        df["__is_shorten"] = np.nan
+    df["sire_distance_shorten_win_rate"] = _expanding_win_rate_grouped("sire_id", "__is_shorten", c=5.0)
+    df["sire_distance_shorten_win_rate_relative"] = (
+        df["sire_distance_shorten_win_rate"]
+        - df.groupby("race_id")["sire_distance_shorten_win_rate"].transform("mean")
+    )
+
+    # 新規候補（20260920）: 父馬×コース形状（venue×track_type）
+    # venue_code はこの関数の呼び出し時点でまだ df に存在しないため race_id から直接導出する
+    if "track_type" in df.columns:
+        _venue = df["race_id"].astype(str).str[4:6]
+        df["__venue_track"] = _venue + "_" + df["track_type"].astype(str)
+        df.loc[df["track_type"].isna(), "__venue_track"] = np.nan
+    else:
+        df["__venue_track"] = np.nan
+    df["sire_course_win_rate"] = _expanding_win_rate_grouped("sire_id", "__venue_track", c=10.0)
+    df["sire_course_win_rate_relative"] = (
+        df["sire_course_win_rate"] - df.groupby("race_id")["sire_course_win_rate"].transform("mean")
+    )
+
+    df.drop(columns=["sire_id", "maternal_sire_id", "__is_shorten", "__venue_track"], inplace=True)
 
     return df
 
@@ -1148,6 +1203,28 @@ def calculate_jockey_changed(df: pd.DataFrame) -> pd.Series:
     return pd.Series(changed.values, index=work_sorted.index).reindex(df.index)
 
 
+def calculate_jockey_change_upgrade(df: pd.DataFrame) -> pd.Series:
+    """
+    乗り替わりの質（連続値）: 今回騎手のjockey_win_rate_expanding - 前走騎手の同値。
+    乗り替わりなしは0、初出走はNaN。プラスが大きいほど「格上げ」、マイナスが大きいほど「格下げ」。
+    jockey_win_rate_expanding は既に shift(1) 済みでリークがないため、
+    ここでは horse_id 単位で shift(1) するだけで良い。
+    """
+    required = ["horse_id", "race_id", "jockey_changed", "jockey_win_rate_expanding"]
+    if not all(c in df.columns for c in required):
+        return pd.Series(np.nan, index=df.index)
+    work = df[required].copy()
+    work_sorted = work.sort_values(["horse_id", "race_id"])
+    prev_win_rate = work_sorted.groupby("horse_id")["jockey_win_rate_expanding"].shift(1)
+    delta = work_sorted["jockey_win_rate_expanding"] - prev_win_rate
+    delta = pd.Series(
+        np.where(work_sorted["jockey_changed"] == 1, delta, 0.0),
+        index=work_sorted.index,
+    )
+    delta[work_sorted["jockey_changed"].isna()] = np.nan
+    return delta.reindex(df.index)
+
+
 def calculate_horse_place_rate(df: pd.DataFrame) -> pd.Series:
     """
     馬の複勝率（3着以内率）expanding 平均（ベイズ平滑化）。
@@ -1241,6 +1318,61 @@ def calculate_frame_track_win_rate(df: pd.DataFrame) -> pd.DataFrame:
     return df
 
 
+def calculate_frame_course_bias(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    枠番×開催競馬場×コース種別×距離 の expanding 複勝率（ベイズ平滑化）。
+    新潟芝1000m大外枠有利のような特定コース限定の枠バイアスを捉える狙い。
+    frame_track_win_rate（枠×track_typeのみ、不採用済み）よりも細かい粒度で再検証する。
+    """
+    required = ["frame_number", "track_type", "distance", "race_id", "rank"]
+    if not all(c in df.columns for c in required):
+        df["frame_course_win_rate"]          = np.nan
+        df["frame_course_win_rate_relative"] = np.nan
+        return df
+
+    C = 15.0
+    work = df[required].copy()
+    work["rank"]         = pd.to_numeric(work["rank"], errors="coerce")
+    work["frame_number"] = pd.to_numeric(work["frame_number"], errors="coerce")
+    work["is_place"]     = np.where(work["rank"].notna(), (work["rank"] <= 3).astype(float), np.nan)
+    global_mean          = work["is_place"].mean()
+
+    # venue_code はこの関数の呼び出し時点でまだ df に存在しない可能性があるため race_id から直接導出する
+    venue = df["race_id"].astype(str).str[4:6]
+    work["course_key"] = (
+        venue + "_" + work["track_type"].astype(str) + "_" + work["distance"].astype(str)
+    )
+    work.loc[work["track_type"].isna() | work["distance"].isna(), "course_key"] = np.nan
+    work = work.dropna(subset=["frame_number", "course_key"])
+    if work.empty:
+        df["frame_course_win_rate"]          = np.nan
+        df["frame_course_win_rate_relative"] = np.nan
+        return df
+
+    work_sorted = work.sort_values(["frame_number", "course_key", "race_id"])
+    rides = work_sorted.groupby(["frame_number", "course_key"]).cumcount()
+    _sh   = work_sorted.groupby(["frame_number", "course_key"])["is_place"].shift(1).fillna(0)
+    wins  = _sh.groupby([work_sorted["frame_number"], work_sorted["course_key"]]).cumsum()
+    result = (wins + C * global_mean) / (rides + C)
+    df["frame_course_win_rate"] = pd.Series(result.values, index=work_sorted.index).reindex(df.index)
+    df["frame_course_win_rate_relative"] = (
+        df["frame_course_win_rate"] - df.groupby("race_id")["frame_course_win_rate"].transform("mean")
+    )
+    return df
+
+
+def calculate_load_ratio_bucket(df: pd.DataFrame) -> pd.Series:
+    """
+    斤量馬体重比（load_ratio）のしきい値バケット。
+    0=低負荷（≤11%）, 1=中間, 2=高負荷（≥12.5%）。
+    load_ratioはレース内相対化なしの絶対比率（weight_carried_ratio_relativeとは別軸）。
+    """
+    if "load_ratio" not in df.columns:
+        return pd.Series(np.nan, index=df.index)
+    bucket = pd.cut(df["load_ratio"], bins=[-np.inf, 0.11, 0.125, np.inf], labels=[0, 1, 2])
+    return bucket.astype(float)
+
+
 def calculate_horse_prize_expanding(df: pd.DataFrame) -> pd.Series:
     """
     馬の過去獲得賞金の expanding 平均（百万円単位）。
@@ -1283,6 +1415,77 @@ def calculate_season_features(df: pd.DataFrame) -> pd.DataFrame:
 
     df["season_sin"] = np.sin(2 * np.pi * pos)
     df["season_cos"] = np.cos(2 * np.pi * pos)
+    return df
+
+
+def calculate_seasonal_interaction_features(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    「夏は牝馬」「3歳馬の夏季斤量恩恵」の交互作用特徴量（expanding勝率、ベイズ平滑化）。
+
+    is_summer: date.dt.month が 6〜9月かどうか（実際の暦日付ベース。season_sin/cosは
+    race_idの年内順位を使った近似のため、こちらは真の暦月を使う）。
+
+    sex_summer_win_rate: (sex, is_summer) 別のexpanding勝率
+    age3_summer_win_rate: (age<=3, is_summer) 別のexpanding勝率
+    """
+    required = ["race_id", "rank", "date"]
+    cols = ["sex_summer_win_rate", "sex_summer_win_rate_relative",
+            "age3_summer_win_rate", "age3_summer_win_rate_relative"]
+    if not all(c in df.columns for c in required) or "sex" not in df.columns or "age" not in df.columns:
+        for c in cols:
+            df[c] = np.nan
+        return df
+
+    C = 3.0
+    work_base = df[["race_id", "rank", "date"]].copy()
+    work_base["rank"]   = pd.to_numeric(work_base["rank"], errors="coerce")
+    work_base["is_win"] = np.where(work_base["rank"].notna(), (work_base["rank"] == 1).astype(float), np.nan)
+    # date が欠損している行は is_summer も欠損扱い（誤って「夏でない」に分類しない）
+    work_base["is_summer"] = work_base["date"].dt.month.isin([6, 7, 8, 9]).astype(float)
+    work_base.loc[work_base["date"].isna(), "is_summer"] = np.nan
+    global_mean = work_base["is_win"].mean()
+
+    def _expanding_win_rate_grouped(group_col: "pd.Series") -> "pd.Series":
+        # sex や is_young は同一レース内の複数馬で同じ値になりうる（is_summerはレース内で必ず同じ値）。
+        # 行単位でshift(1)すると「同じレースの別の馬の結果」を参照してしまうリークになるため、
+        # 必ずレース単位（race_id, バケット）で集計してからexpanding+shiftする。
+        work = pd.concat(
+            [df[["race_id"]], work_base[["is_win", "is_summer"]], group_col.rename("__g")], axis=1
+        )
+        work = work.dropna(subset=["__g", "is_summer"])
+        if work.empty:
+            return pd.Series(np.nan, index=df.index)
+
+        race_level = (
+            work.groupby(["__g", "is_summer", "race_id"])["is_win"]
+            .agg(wins="sum", rides="count")
+            .reset_index()
+            .sort_values(["__g", "is_summer", "race_id"])
+        )
+        race_level["cum_wins"]  = race_level.groupby(["__g", "is_summer"])["wins"].cumsum()
+        race_level["cum_rides"] = race_level.groupby(["__g", "is_summer"])["rides"].cumsum()
+        prev_wins  = race_level.groupby(["__g", "is_summer"])["cum_wins"].shift(1).fillna(0)
+        prev_rides = race_level.groupby(["__g", "is_summer"])["cum_rides"].shift(1).fillna(0)
+        race_level["result"] = (prev_wins + C * global_mean) / (prev_rides + C)
+
+        merged = work.merge(
+            race_level[["__g", "is_summer", "race_id", "result"]],
+            on=["__g", "is_summer", "race_id"], how="left",
+        )
+        return pd.Series(merged["result"].values, index=work.index).reindex(df.index)
+
+    df["sex_summer_win_rate"] = _expanding_win_rate_grouped(df["sex"])
+    df["sex_summer_win_rate_relative"] = (
+        df["sex_summer_win_rate"] - df.groupby("race_id")["sex_summer_win_rate"].transform("mean")
+    )
+
+    age_numeric = pd.to_numeric(df["age"], errors="coerce")
+    is_young = pd.Series(np.where(age_numeric.notna(), (age_numeric <= 3).astype(float), np.nan), index=df.index)
+    df["age3_summer_win_rate"] = _expanding_win_rate_grouped(is_young)
+    df["age3_summer_win_rate_relative"] = (
+        df["age3_summer_win_rate"] - df.groupby("race_id")["age3_summer_win_rate"].transform("mean")
+    )
+
     return df
 
 
@@ -1545,6 +1748,136 @@ def calculate_horse_weight_trend(df: pd.DataFrame) -> pd.Series:
     return pd.Series(trend.values, index=work_sorted.index).reindex(df.index)
 
 
+def calculate_horse_weight_trend_3m(df: pd.DataFrame, window_days: int = 90) -> pd.Series:
+    """
+    直近window_days（デフォルト90日=3ヶ月）以内の同馬の過去レース（今回のレースは含まない）の
+    馬体重を対象に、日数×体重の最小二乗回帰の傾き（kg/日）を返す。
+
+    horse_weight_trend（レース数固定の(1走前-3走前)/2）と異なり、レース間隔のばらつきを
+    日数で正規化する。ウィンドウ内に2走未満しかない場合はNaN（サンプル数の閾値を明示せず、
+    直近3ヶ月に十分な出走がない馬は自然にNaNになる）。
+    """
+    required = ["horse_id", "race_id", "date", "horse_weight"]
+    if not all(c in df.columns for c in required):
+        return pd.Series(np.nan, index=df.index)
+
+    work = df[required].copy()
+    work["horse_weight"] = pd.to_numeric(work["horse_weight"], errors="coerce")
+    work = work.dropna(subset=["date"])
+    if work.empty:
+        return pd.Series(np.nan, index=df.index)
+    work = work.sort_values(["horse_id", "date", "race_id"])
+
+    results: dict = {}
+
+    for _, g in work.groupby("horse_id", sort=False):
+        n = len(g)
+        if n < 3:
+            continue
+        dates   = g["date"].values.astype("datetime64[D]").astype(np.float64)
+        weights = g["horse_weight"].values.astype(np.float64)
+        labels  = g.index.to_numpy()
+
+        j_start = 0
+        sum_x = sum_y = sum_xy = sum_xx = 0.0
+        count = 0
+        for i in range(n):
+            if i > 0:
+                xi, yi = dates[i - 1], weights[i - 1]
+                if not np.isnan(yi):
+                    sum_x += xi; sum_y += yi; sum_xy += xi * yi; sum_xx += xi * xi
+                    count += 1
+            while j_start < i and (dates[i] - dates[j_start]) > window_days:
+                xj, yj = dates[j_start], weights[j_start]
+                if not np.isnan(yj):
+                    sum_x -= xj; sum_y -= yj; sum_xy -= xj * yj; sum_xx -= xj * xj
+                    count -= 1
+                j_start += 1
+            if count >= 2:
+                denom = count * sum_xx - sum_x * sum_x
+                if denom != 0:
+                    results[labels[i]] = (count * sum_xy - sum_x * sum_y) / denom
+
+    if not results:
+        return pd.Series(np.nan, index=df.index)
+    return pd.Series(results).reindex(df.index)
+
+
+def calculate_horse_weight_trend_weighted(
+    df: pd.DataFrame, window_days: int = 90, halflife_days: float = 30.0, shrink_c: float = 1.5
+) -> pd.Series:
+    """
+    horse_weight_trend_3m の重み付け改良版。
+
+    直近window_days（90日）以内の同馬の過去レース（今回のレースは含まない）を対象に、
+    「日数×体重」の重み付き最小二乗回帰の傾き（kg/日）を返す。重みは指数減衰
+    （半減期halflife_days=30日）で直近ほど大きくする。ウィンドウ外の点は完全に除外し
+    （遠い点のレバレッジ問題を回避）、ウィンドウ内では単純な等重み回帰ではなく直近重視にする。
+
+    有効重み（Σw）が小さい馬（ウィンドウ内のレースが少ない・古い）ほど傾きを0（トレンドなし）
+    に収縮する（shrink_c）。ウィンドウ内に2走未満しかない場合はNaN。
+    """
+    from collections import deque as _deque
+
+    required = ["horse_id", "race_id", "date", "horse_weight"]
+    if not all(c in df.columns for c in required):
+        return pd.Series(np.nan, index=df.index)
+
+    work = df[required].copy()
+    work["horse_weight"] = pd.to_numeric(work["horse_weight"], errors="coerce")
+    work = work.dropna(subset=["date"])
+    if work.empty:
+        return pd.Series(np.nan, index=df.index)
+    work = work.sort_values(["horse_id", "date", "race_id"])
+
+    lam = np.log(2) / halflife_days
+    results: dict = {}
+
+    for _, g in work.groupby("horse_id", sort=False):
+        n = len(g)
+        if n < 3:
+            continue
+        # 数値安定化のため馬ごとに最初のレースを日数原点にする（傾きの値には影響しない）
+        dates0  = g["date"].values.astype("datetime64[D]").astype(np.float64)
+        dates   = dates0 - dates0[0]
+        weights = g["horse_weight"].values.astype(np.float64)
+        labels  = g.index.to_numpy()
+
+        pts: "_deque" = _deque()  # (date, weight) のうちウィンドウ内にある過去レース
+        S0 = S1 = Sy = Sxy = Sxx = 0.0
+        last_date = None
+
+        for i in range(n):
+            xi, yi = dates[i], weights[i]
+
+            if last_date is not None:
+                dt = xi - last_date
+                if dt > 0:
+                    decay = np.exp(-lam * dt)
+                    S0 *= decay; S1 *= decay; Sy *= decay; Sxy *= decay; Sxx *= decay
+
+            while pts and (xi - pts[0][0]) > window_days:
+                px, py = pts.popleft()
+                if not np.isnan(py):
+                    w = np.exp(-lam * (xi - px))
+                    S0 -= w; S1 -= w * px; Sy -= w * py; Sxy -= w * px * py; Sxx -= w * px * px
+
+            if len(pts) >= 2:
+                denom = S0 * Sxx - S1 * S1
+                if denom != 0:
+                    slope = (S0 * Sxy - S1 * Sy) / denom
+                    results[labels[i]] = slope * S0 / (S0 + shrink_c)
+
+            last_date = xi
+            if not np.isnan(yi):
+                pts.append((xi, yi))
+                S0 += 1.0; S1 += xi; Sy += yi; Sxy += xi * yi; Sxx += xi * xi
+
+    if not results:
+        return pd.Series(np.nan, index=df.index)
+    return pd.Series(results).reindex(df.index)
+
+
 def extract_race_number(df: pd.DataFrame) -> pd.Series:
     """
     race_id末尾2桁からレース番号（1〜12）を抽出。
@@ -1569,3 +1902,55 @@ def load_race_grade(df: pd.DataFrame) -> pd.Series:
     with open(grade_path, encoding="utf-8") as fh:
         grade_map = _json.load(fh)
     return df["race_id"].astype(str).map(grade_map).astype(float)
+
+
+_weather_cache: "dict | None" = None
+_race_dates_cache: "dict | None" = None
+
+def load_weather_features(df: pd.DataFrame) -> pd.DataFrame:
+    """
+    fetch_weather.py で生成した data/weather_daily.json と data/race_dates.json を
+    読み込み、気象特徴量を返す。
+    返すカラム: weather_temp_mean, weather_temp_max, weather_temp_min,
+                weather_precip, weather_wind_speed, weather_humidity
+    JSONが存在しない場合は全 NaN を返す。
+    降水量 NaN（'--' = 痕跡降水）は 0 に変換。
+    """
+    import os as _os, json as _json
+    global _weather_cache, _race_dates_cache
+
+    cols = ["weather_temp_mean", "weather_temp_max", "weather_temp_min",
+            "weather_precip", "weather_wind_speed", "weather_humidity"]
+
+    weather_path = _os.path.join(_os.path.dirname(__file__), "..", "..", "data", "weather_daily.json")
+    dates_path   = _os.path.join(_os.path.dirname(__file__), "..", "..", "data", "race_dates.json")
+
+    if not _os.path.exists(weather_path) or not _os.path.exists(dates_path):
+        return pd.DataFrame(np.nan, index=df.index, columns=cols)
+
+    if _weather_cache is None:
+        with open(weather_path, encoding="utf-8") as fh:
+            _weather_cache = _json.load(fh)
+    if _race_dates_cache is None:
+        with open(dates_path, encoding="utf-8") as fh:
+            _race_dates_cache = _json.load(fh)
+
+    rows = []
+    for race_id in df["race_id"].astype(str):
+        date_str = _race_dates_cache.get(race_id)
+        venue    = race_id[4:6]
+        key      = f"{venue}_{date_str}" if date_str else None
+        w        = _weather_cache.get(key, {}) if key else {}
+        rows.append({
+            "weather_temp_mean":  w.get("temp_mean"),
+            "weather_temp_max":   w.get("temp_max"),
+            "weather_temp_min":   w.get("temp_min"),
+            "weather_precip":     w.get("precip") if w.get("precip") is not None else 0.0,
+            "weather_wind_speed": w.get("wind_speed"),
+            "weather_humidity":   w.get("humidity"),
+        })
+
+    result = pd.DataFrame(rows, index=df.index)
+    # 降水量 NaN (='--' で取得できなかった日) も 0 に変換
+    result["weather_precip"] = result["weather_precip"].fillna(0.0)
+    return result
