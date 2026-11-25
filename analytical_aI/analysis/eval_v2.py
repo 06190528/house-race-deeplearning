@@ -5,7 +5,7 @@
 
 使い方(プロジェクトルートで):
   # 1) 評価を回して、レースごとの結果を保存(dev=3フォールド。ホールドアウトは使わない)
-  python -m analytical_aI.analysis.eval_v2 run --out runs/base            [--seeds 5 --seed-base 100 --exclude 特徴量名... --include 既存列名...]
+  python -m analytical_aI.analysis.eval_v2 run --out runs/base            [--seeds 10 --seed-base 100 --exclude 特徴量名... --include 既存列名...]
   # 2) 2つの結果を対応ありで比較(基準 vs 候補)。採否(ACCEPT/REJECT)と数行のsummaryをJSON+標準出力に出す
   python -m analytical_aI.analysis.eval_v2 compare --base runs/base --cand runs/cand [--json out.json]
   # 3) 単独の値(ブートストラップCI付き)
@@ -27,6 +27,7 @@
 
 採否ルール(人が固定。ここを変えるときはWORKLOGに理由を書く):
   ACCEPT = 候補-基準の対数尤度改善差(レース単位ブートストラップ、片側99%下限) > 0
+           かつ 差の平均 >= MIN_EFFECT(0.0005。seed運の幅。A/Aで実測)
            かつ 3フォールドすべてで差の平均 > 0
            かつ 主ルールのROI差の点推定 >= 0
   同じdevへの試行回数には上限(MAX_TRIALS_ON_DEV)を置く(多重比較)。数はrunnerが数える。
@@ -52,6 +53,7 @@ MAX_TRIALS_ON_DEV = 40
 # 固定の賭けルール: (期待値の下限, 予測勝率の下限)。主ルールは index 1。
 RULES = [(1.2, 0.07), (1.5, 0.07), (2.0, 0.07)]
 PRIMARY_RULE = 1
+MIN_EFFECT = 0.0005   # A/A(同一コード・seed違い,10seeds)の差は +0.00012(フォールド別 ±0.0006)。実効の最小値としてこれ未満は採用しない
 ALPHA = 0.01          # 片側。ブートストラップ下限の水準
 N_BOOT = 4000
 
@@ -279,6 +281,8 @@ def cmd_compare(args):
     reasons = []
     if not lb > 0:
         reasons.append(f"LL差の片側{int((1-ALPHA)*100)}%下限={lb:+.5f} <= 0")
+    if not d.mean() >= MIN_EFFECT:
+        reasons.append(f"LL差の平均={d.mean():+.5f} < 最小効果{MIN_EFFECT}(seed運の幅)")
     if not all(v > 0 for v in folds.values()):
         reasons.append(f"フォールドで符号が揃わない: {folds}")
     if not roi_b - roi_a >= 0:
@@ -305,7 +309,7 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run")
     r.add_argument("--out", required=True)
-    r.add_argument("--seeds", type=int, default=5)
+    r.add_argument("--seeds", type=int, default=10)
     r.add_argument("--seed-base", type=int, default=100)
     r.add_argument("--workers", type=int, default=10)
     r.add_argument("--exclude", nargs="*", default=[])

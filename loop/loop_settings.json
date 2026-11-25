@@ -7,7 +7,7 @@
       "Glob",
       "Edit(//Users/kitano/pj/house-race-loop/analytical_aI/data/feature_engineering.py)",
       "Edit(//Users/kitano/pj/house-race-loop/analytical_aI/data/preprocessor.py)",
-      "Write(//Users/kitano/pj/house-race-loop/memos/loop/request.json)",
+      "Edit(//Users/kitano/pj/house-race-loop/memos/loop/request.json)",
       "Bash(.venv/bin/python3 -m py_compile:*)",
       "Bash(git diff:*)",
       "Bash(git status:*)"

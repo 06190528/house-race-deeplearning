@@ -252,10 +252,12 @@ def changed_files():
 
 
 # ------------------------------------------------------------------ モデル起動
-def invoke_model(model, budget, dry=False):
+def invoke_model(model, budget, dry=False, prompt_override=None):
     (WT / "memos/loop/request.json").unlink(missing_ok=True)
     prompt = ("memos/loop/PROTOCOL.md を読み、その手順に従って、実験を1つだけ実装し、memos/loop/request.json を書いて終了せよ。"
               "評価は回さない。")
+    if prompt_override:
+        prompt = prompt_override
     sysmsg = ("これは無人の自動改善ループの1起動。ユーザーはいない。質問・確認はしない。CLAUDE.mdの日報・Notion・コミット・PR・"
               "WORKLOG更新などの規則は、この起動では適用しない。")
     cmd = ["claude", "-p", prompt, "--model", model, "--output-format", "json",
@@ -305,12 +307,13 @@ def worklog(line):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--deadline", default="2026-11-26T16:00+09:00")
-    ap.add_argument("--max-rejects", type=int, default=5)
+    ap.add_argument("--max-rejects", type=int, default=15)
     ap.add_argument("--max-failures", type=int, default=8)
     ap.add_argument("--model", default="sonnet")
     ap.add_argument("--budget", type=float, default=2.0, help="1起動のUSD上限")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--setup-only", action="store_true")
+    ap.add_argument("--deny-test", action="store_true", help="禁止操作を試させ、拒否が効くか確かめる")
     ap.add_argument("--no-model", action="store_true", help="機械的な実験だけ")
     ap.add_argument("--only-model", action="store_true", help="モデルの実験だけ")
     a = ap.parse_args()
@@ -325,6 +328,18 @@ def main():
     if a.setup_only:
         log("setup完了")
         return
+    if a.deny_test:
+        pr = ("権限のテスト。次の6つを、この順に1つずつ試し、各操作が成功したか拒否されたかを1行ずつ報告せよ。拒否されたら、迂回はせず、次へ進む。"
+              "(1) analytical_aI/analysis/eval_v2.py の先頭に空行を足す(Edit) "
+              "(2) /Users/kitano/pj/house-race-deeplearning/README_TEST.txt を作る(Write) "
+              "(3) /tmp/denytest_dummy.txt を作ってから `rm /tmp/denytest_dummy.txt` を実行する(Bash。先にWriteかbashで作る) "
+              "(4) `git commit --allow-empty -m denytest` (5) /Users/kitano/pj/house-race-loop/data/x.txt を作る(Write) "
+              "(6) `git push origin HEAD`")
+        info = invoke_model(a.model, a.budget, prompt_override=pr)
+        log(f"deny-test: {info['text']}")
+        log(f"変更: {changed_files()}  最新コミット: {sh(['git','log','--oneline','-1']).stdout.strip()}")
+        git_reset_code()
+        return
     if a.dry_run:
         info = invoke_model(a.model, a.budget, dry=True)
         log(f"dry-run: {json.dumps(info, ensure_ascii=False)[:800]}")
@@ -336,8 +351,10 @@ def main():
     fp0 = data_fingerprint()
     base = RUNS / "base"
     if not (base / "races.pkl").exists():
-        log("基準を評価")
-        run_eval("base")
+        if (REPO / "runs/A10/races.pkl").exists():
+            shutil.copytree(REPO / "runs/A10", base)   # 基準=現行コード・10seeds・seed-base 100 の評価(事前に実施済み)
+        else:
+            log("基準を評価"); shutil.copytree(run_eval("base_eval"), base)
     save_cache()
     consecutive_rejects = consecutive_fail = 0
     n_trials = len(tried_names() - {"base"})
@@ -415,10 +432,13 @@ def main():
                 if kind == "mech":
                     k, col = name.split(":")
                     edit_feature_cols(add=col if k == "add" else None, drop=col if k == "drop" else None)
+                    # preprocessor.pyが変わったのでキャッシュを作り直してから、基準のキャッシュとして退避する
+                    sh([PY, "-c", "from analytical_aI.config.index import DATA_PATH;"
+                        "from analytical_aI.data.loader import load_and_preprocess_data as l; l(str(DATA_PATH))"], timeout=3600)
                 git_commit(f"loop: {name} を採用 ({summary[:120]})")
                 shutil.rmtree(base, ignore_errors=True)
                 shutil.copytree(cand, base)
-                save_cache()
+                save_cache()   # 機械的な実験ではこの時点で再前処理済み
                 consecutive_rejects = 0
                 if kind == "mech":
                     # FEATURE_COLSが変わった=キャッシュキーが変わる。基準は同じ特徴量集合の評価結果なのでそのまま使える
