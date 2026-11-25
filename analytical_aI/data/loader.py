@@ -40,13 +40,13 @@ def _cache_key(data_path: str) -> str:
     return h.hexdigest()
 
 
-def _load_cache(data_path: str):
+def _load_cache(data_path: str, key: str | None = None):
     if not _CACHE_FILE.exists():
         return None, None
     try:
         with open(_CACHE_FILE, "rb") as f:
             cached = pickle.load(f)
-        if cached.get("key") == _cache_key(data_path):
+        if cached.get("key") == (key or _cache_key(data_path)):
             return cached["df"], cached["key"]
     except Exception:
         pass
@@ -118,8 +118,10 @@ def load_and_process_race_data(data_path: str) -> list[dict]:
 
 def load_and_preprocess_data(data_path: str, use_cache: bool = True) -> tuple[pd.DataFrame, list[int]]:
     """データ読み込みから前処理まで一括で行う。キャッシュがあれば再利用。"""
+    # キャッシュキーは前処理「前」に1回だけ計算する（前処理中にソースが編集されても、古い結果が新しいキーで保存されない）
+    key = _cache_key(data_path) if use_cache else None
     if use_cache:
-        cached_df, key = _load_cache(data_path)
+        cached_df, _ = _load_cache(data_path, key)
         if cached_df is not None:
             print(f"✅ キャッシュから読み込み（前処理スキップ）: {len(cached_df)} 件")
             group_data = cached_df.groupby("race_id", sort=False).size().tolist()
@@ -133,7 +135,6 @@ def load_and_preprocess_data(data_path: str, use_cache: bool = True) -> tuple[pd
     df, group_data = preprocess_data(raw_data)
 
     if use_cache:
-        key = _cache_key(data_path)
         _save_cache(df, data_path, key)
         print(f"💾 前処理キャッシュを保存: {_CACHE_FILE}")
 

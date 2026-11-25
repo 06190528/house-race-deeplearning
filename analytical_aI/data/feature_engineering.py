@@ -27,6 +27,40 @@ def _build_race_order() -> dict:
 _RACE_ORDER = _build_race_order()
 
 
+# 平滑化の事前勝率（固定値）。以前は全期間（未来を含む）の平均を使っていたため固定。学習期間(~2025-05-13)の1着率≒0.0926
+PRIOR_WIN = 0.092
+
+
+def _daily_cum_counts(df: pd.DataFrame, keys: list):
+    """(keys) ごとの「前日までの」累積勝数・出走数を (cw, cn, valid) で返す。
+
+    同一レース・同日の別レース・並び順の曖昧さを構造的に除外するため、(keys, date) 単位で
+    勝数・出走数を集計 → keys 内で cumsum → 当日分を引いて「前日まで」にする。
+    df には keys, "date", "rank" が必要。keys のどれかが NaN の行は valid=False。
+    """
+    work = df[keys + ["date"]].copy()
+    rank = pd.to_numeric(df["rank"], errors="coerce")
+    work["__w"] = np.where(rank.notna(), (rank == 1).astype(float), 0.0)
+    work["__n"] = np.where(rank.notna(), 1.0, 0.0)
+    valid = work[keys].notna().all(axis=1)
+    agg = (
+        work[valid].groupby(keys + ["date"], observed=True)[["__w", "__n"]].sum().reset_index()
+        .sort_values(keys + ["date"])
+    )
+    gb = agg.groupby(keys, observed=True)
+    agg["__cw"] = gb["__w"].cumsum() - agg["__w"]
+    agg["__cn"] = gb["__n"].cumsum() - agg["__n"]
+    merged = work[keys + ["date"]].merge(agg[keys + ["date", "__cw", "__cn"]], on=keys + ["date"], how="left")
+    return merged["__cw"].values, merged["__cn"].values, valid.values
+
+
+def _daily_expanding_rate(df: pd.DataFrame, keys: list, C: float, prior: float = PRIOR_WIN) -> pd.Series:
+    """(keys) ごとの「前日までの」累積勝率（ベイズ平滑化）。NaNキーの行は NaN。"""
+    cw, cn, valid = _daily_cum_counts(df, keys)
+    result = (cw + C * prior) / (cn + C)
+    return pd.Series(np.where(valid, result, np.nan), index=df.index)
+
+
 def _chrono_key(col: pd.Series) -> pd.Series:
     """sort_values(key=) 用: race_id 列だけ (date, race_id) 順位に変換し、他の列はそのまま。"""
     if col.name == "race_id":
@@ -220,20 +254,23 @@ def calculate_jockey_win_rate(df: pd.DataFrame, window: int | None = None) -> pd
     20走未満のジョッキーは 0.0 で補完。
     """
     jockey_col = "jockey_id" if "jockey_id" in df.columns else "jockey"
+    if window is None:
+        # 前日までの累積（同日・同一レースを含めない）。20走未満は 0.0
+        cw, cn, valid = _daily_cum_counts(df, [jockey_col])
+        with np.errstate(invalid="ignore", divide="ignore"):
+            result = np.where(valid & (cn >= 20), cw / np.where(cn > 0, cn, 1), 0.0)
+        return pd.Series(result, index=df.index)
+
     work = df[[jockey_col, "race_id", "rank"]].copy()
     work["rank"] = pd.to_numeric(work["rank"], errors="coerce")
     work["is_win"] = (work["rank"] == 1).astype(int)
     work_sorted = work.sort_values([jockey_col, "race_id"], key=_chrono_key)
 
-    if window is None:
-        rides = work_sorted.groupby(jockey_col).cumcount()
-        _sh   = work_sorted.groupby(jockey_col)["is_win"].shift(1).fillna(0)
-        wins  = _sh.groupby(work_sorted[jockey_col]).cumsum()
-    else:
-        _sh   = work_sorted.groupby(jockey_col)["is_win"].shift(1).fillna(0)
-        _gb   = _sh.groupby(work_sorted[jockey_col])
-        wins  = _gb.rolling(window=window, min_periods=1).sum().reset_index(level=0, drop=True)
-        rides = _gb.rolling(window=window, min_periods=1).count().reset_index(level=0, drop=True)
+    # window 指定（直近N走）は行単位のローリングで、S2の日付順ソートのみ
+    _sh   = work_sorted.groupby(jockey_col)["is_win"].shift(1).fillna(0)
+    _gb   = _sh.groupby(work_sorted[jockey_col])
+    wins  = _gb.rolling(window=window, min_periods=1).sum().reset_index(level=0, drop=True)
+    rides = _gb.rolling(window=window, min_periods=1).count().reset_index(level=0, drop=True)
 
     result = np.where(rides >= 20, wins / rides, 0.0)
     return pd.Series(result, index=work_sorted.index).reindex(work.index)
@@ -346,7 +383,7 @@ def add_advanced_features(df: pd.DataFrame) -> pd.DataFrame:
 
     if "rank" in df.columns:
         df["__is_win"] = np.where(df["rank"].notna(), (df["rank"] == 1).astype(float), np.nan)
-        global_mean = df["__is_win"].mean()
+        global_mean = PRIOR_WIN
     else:
         global_mean = 0.05
 
@@ -382,13 +419,7 @@ def add_advanced_features(df: pd.DataFrame) -> pd.DataFrame:
     jockey_col = next((c for c in ["jockey_id", "jockey"] if c in df.columns), None)
 
     if jockey_col and "__is_win" in df.columns:
-        work = df[[jockey_col, "race_id", "__is_win"]].sort_values([jockey_col, "race_id"], key=_chrono_key)
-        rides = work.groupby(jockey_col).cumcount()
-        _sh   = work.groupby(jockey_col)["__is_win"].shift(1).fillna(0)
-        wins  = _sh.groupby(work[jockey_col]).cumsum()
-        df["jockey_win_rate_expanding"] = (
-            ((wins + C * global_mean) / (rides + C)).reindex(df.index)
-        )
+        df["jockey_win_rate_expanding"] = _daily_expanding_rate(df, [jockey_col], C=C)
 
     if all(c in df.columns for c in ["horse_id", "track_type"]) and "__is_win" in df.columns:
         work = df[["horse_id", "track_type", "race_id", "__is_win"]].sort_values(
@@ -436,19 +467,7 @@ def calculate_trainer_win_rate(df: pd.DataFrame) -> pd.Series:
     if "trainer_id" not in df.columns:
         return pd.Series(0.0, index=df.index)
 
-    C = 3.0
-    work = df[["trainer_id", "race_id", "rank"]].copy()
-    work["rank"] = pd.to_numeric(work["rank"], errors="coerce")
-    work["is_win"] = np.where(work["rank"].notna(), (work["rank"] == 1).astype(float), np.nan)
-    global_mean = work["is_win"].mean()
-
-    work_sorted = work.sort_values(["trainer_id", "race_id"], key=_chrono_key)
-    rides = work_sorted.groupby("trainer_id").cumcount()
-    wins = work_sorted.groupby("trainer_id")["is_win"].transform(
-        lambda x: x.shift(1).fillna(0).cumsum()
-    )
-    result = (wins + C * global_mean) / (rides + C)
-    return pd.Series(result.values, index=work_sorted.index).reindex(work.index)
+    return _daily_expanding_rate(df, ["trainer_id"], C=3.0)
 
 
 def calculate_running_style(df: pd.DataFrame) -> pd.Series:
@@ -490,7 +509,7 @@ def calculate_jockey_trainer_win_rate(df: pd.DataFrame) -> pd.Series:
     work = df[[jockey_col, "trainer_id", "race_id", "rank"]].copy()
     work["rank"] = pd.to_numeric(work["rank"], errors="coerce")
     work["is_win"] = np.where(work["rank"].notna(), (work["rank"] == 1).astype(float), np.nan)
-    global_mean = work["is_win"].mean()
+    global_mean = PRIOR_WIN
 
     work_sorted = work.sort_values([jockey_col, "trainer_id", "race_id"], key=_chrono_key)
     rides = work_sorted.groupby([jockey_col, "trainer_id"]).cumcount()
@@ -566,7 +585,7 @@ def calculate_horse_win_rate(df: pd.DataFrame) -> pd.Series:
     work = df[["horse_id", "race_id", "rank"]].copy()
     work["rank"] = pd.to_numeric(work["rank"], errors="coerce")
     work["is_win"] = np.where(work["rank"].notna(), (work["rank"] == 1).astype(float), np.nan)
-    global_mean = work["is_win"].mean()
+    global_mean = PRIOR_WIN
 
     work_sorted = work.sort_values(["horse_id", "race_id"], key=_chrono_key)
     rides = work_sorted.groupby("horse_id").cumcount()
@@ -591,7 +610,7 @@ def calculate_horse_venue_win_rate(df: pd.DataFrame) -> pd.Series:
     work["rank"] = pd.to_numeric(work["rank"], errors="coerce")
     work["is_win"] = np.where(work["rank"].notna(), (work["rank"] == 1).astype(float), np.nan)
     work["venue"] = work["race_id"].astype(str).str[4:6]
-    global_mean = work["is_win"].mean()
+    global_mean = PRIOR_WIN
 
     work_sorted = work.sort_values(["horse_id", "venue", "race_id"], key=_chrono_key)
     rides = work_sorted.groupby(["horse_id", "venue"]).cumcount()
@@ -616,7 +635,7 @@ def calculate_jockey_venue_win_rate(df: pd.DataFrame) -> pd.Series:
     work["rank"] = pd.to_numeric(work["rank"], errors="coerce")
     work["is_win"] = np.where(work["rank"].notna(), (work["rank"] == 1).astype(float), np.nan)
     work["venue"] = work["race_id"].astype(str).str[4:6]
-    global_mean = work["is_win"].mean()
+    global_mean = PRIOR_WIN
 
     work_sorted = work.sort_values([jockey_col, "venue", "race_id"], key=_chrono_key)
     rides = work_sorted.groupby([jockey_col, "venue"]).cumcount()
@@ -672,19 +691,7 @@ def calculate_owner_win_rate(df: pd.DataFrame) -> pd.Series:
     if "owner_id" not in df.columns or "rank" not in df.columns:
         return pd.Series(0.0, index=df.index)
 
-    C = 3.0
-    work = df[["owner_id", "race_id", "rank"]].copy()
-    work["rank"] = pd.to_numeric(work["rank"], errors="coerce")
-    work["is_win"] = np.where(work["rank"].notna(), (work["rank"] == 1).astype(float), np.nan)
-    global_mean = work["is_win"].mean()
-
-    work_sorted = work.sort_values(["owner_id", "race_id"], key=_chrono_key)
-    rides = work_sorted.groupby("owner_id").cumcount()
-    wins = work_sorted.groupby("owner_id")["is_win"].transform(
-        lambda x: x.shift(1).fillna(0).cumsum()
-    )
-    result = (wins + C * global_mean) / (rides + C)
-    return pd.Series(result.values, index=work_sorted.index).reindex(work.index)
+    return _daily_expanding_rate(df, ["owner_id"], C=3.0)
 
 
 def calculate_lap_features(df: pd.DataFrame) -> pd.DataFrame:
@@ -990,19 +997,10 @@ def calculate_sire_features(df: pd.DataFrame) -> pd.DataFrame:
     work_base["is_win"] = np.where(
         work_base["rank"].notna(), (work_base["rank"] == 1).astype(float), np.nan
     )
-    global_mean = work_base["is_win"].mean()
+    global_mean = PRIOR_WIN
 
     def _expanding_win_rate(id_col: str) -> "pd.Series":
-        work = pd.concat([df[[id_col, "race_id"]], work_base["is_win"]], axis=1).copy()
-        work = work[work[id_col].notna()]
-        if work.empty:
-            return pd.Series(np.nan, index=df.index)
-        work_sorted = work.sort_values([id_col, "race_id"], key=_chrono_key)
-        rides = work_sorted.groupby(id_col).cumcount()
-        _sh   = work_sorted.groupby(id_col)["is_win"].shift(1).fillna(0)
-        wins  = _sh.groupby(work_sorted[id_col]).cumsum()
-        result = (wins + C * global_mean) / (rides + C)
-        return pd.Series(result.values, index=work_sorted.index).reindex(df.index)
+        return _daily_expanding_rate(df, [id_col], C=C)
 
     df["sire_win_rate_expanding"]          = _expanding_win_rate("sire_id")
     df["maternal_sire_win_rate_expanding"] = _expanding_win_rate("maternal_sire_id")
@@ -1016,16 +1014,7 @@ def calculate_sire_features(df: pd.DataFrame) -> pd.DataFrame:
     def _expanding_win_rate_grouped(id_col: str, group_col: str, c: float) -> "pd.Series":
         if group_col not in df.columns:
             return pd.Series(np.nan, index=df.index)
-        work = pd.concat([df[[id_col, group_col, "race_id"]], work_base["is_win"]], axis=1).copy()
-        work = work[work[id_col].notna() & work[group_col].notna()]
-        if work.empty:
-            return pd.Series(np.nan, index=df.index)
-        work_sorted = work.sort_values([id_col, group_col, "race_id"], key=_chrono_key)
-        rides = work_sorted.groupby([id_col, group_col]).cumcount()
-        _sh   = work_sorted.groupby([id_col, group_col])["is_win"].shift(1).fillna(0)
-        wins  = _sh.groupby([work_sorted[id_col], work_sorted[group_col]]).cumsum()
-        result = (wins + c * global_mean) / (rides + c)
-        return pd.Series(result.values, index=work_sorted.index).reindex(df.index)
+        return _daily_expanding_rate(df, [id_col, group_col], C=c)
 
     # 新規候補（20260920）: 父馬×馬場状態（重馬場適性）
     df["sire_track_condition_win_rate"] = _expanding_win_rate_grouped("sire_id", "track_condition", c=5.0)
@@ -1083,7 +1072,7 @@ def calculate_track_condition_features(df: pd.DataFrame) -> pd.DataFrame:
     work = df[required].copy()
     work["rank"]   = pd.to_numeric(work["rank"], errors="coerce")
     work["is_win"] = np.where(work["rank"].notna(), (work["rank"] == 1).astype(float), np.nan)
-    global_mean    = work["is_win"].mean()
+    global_mean    = PRIOR_WIN
 
     work_sorted = work.sort_values(["horse_id", "track_condition", "race_id"], key=_chrono_key)
     rides = work_sorted.groupby(["horse_id", "track_condition"]).cumcount()
@@ -1132,7 +1121,7 @@ def calculate_distance_win_rate(df: pd.DataFrame) -> pd.DataFrame:
     work["distance"]    = pd.to_numeric(work["distance"], errors="coerce")
     work["dist_bucket"] = (work["distance"] // 200 * 200).astype("Int64")
     work["is_win"]      = np.where(work["rank"].notna(), (work["rank"] == 1).astype(float), np.nan)
-    global_mean         = work["is_win"].mean()
+    global_mean         = PRIOR_WIN
 
     work_sorted = work.sort_values(["horse_id", "dist_bucket", "race_id"], key=_chrono_key)
     rides = work_sorted.groupby(["horse_id", "dist_bucket"]).cumcount()
@@ -1193,7 +1182,7 @@ def calculate_sire_track_type_win_rate(df: pd.DataFrame) -> pd.DataFrame:
     work["rank"]    = pd.to_numeric(work["rank"], errors="coerce")
     work["is_win"]  = np.where(work["rank"].notna(), (work["rank"] == 1).astype(float), np.nan)
     work["sire_id"] = df["horse_id"].astype(str).map(sire_id_map)
-    global_mean     = work["is_win"].mean()
+    global_mean     = PRIOR_WIN
 
     work_valid  = work.dropna(subset=["sire_id"])
     work_sorted = work_valid.sort_values(["sire_id", "track_type", "race_id"], key=_chrono_key)
@@ -1326,7 +1315,7 @@ def calculate_frame_track_win_rate(df: pd.DataFrame) -> pd.DataFrame:
     work["rank"]      = pd.to_numeric(work["rank"], errors="coerce")
     work["frame_number"] = pd.to_numeric(work["frame_number"], errors="coerce")
     work["is_win"]    = np.where(work["rank"].notna(), (work["rank"] == 1).astype(float), np.nan)
-    global_mean       = work["is_win"].mean()
+    global_mean       = PRIOR_WIN
     work_sorted       = work.sort_values(["frame_number", "track_type", "race_id"], key=_chrono_key)
     rides = work_sorted.groupby(["frame_number", "track_type"]).cumcount()
     _sh   = work_sorted.groupby(["frame_number", "track_type"])["is_win"].shift(1).fillna(0)
@@ -1465,7 +1454,7 @@ def calculate_seasonal_interaction_features(df: pd.DataFrame) -> pd.DataFrame:
     # date が欠損している行は is_summer も欠損扱い（誤って「夏でない」に分類しない）
     work_base["is_summer"] = work_base["date"].dt.month.isin([6, 7, 8, 9]).astype(float)
     work_base.loc[work_base["date"].isna(), "is_summer"] = np.nan
-    global_mean = work_base["is_win"].mean()
+    global_mean = PRIOR_WIN
 
     def _expanding_win_rate_grouped(group_col: "pd.Series") -> "pd.Series":
         # sex や is_young は同一レース内の複数馬で同じ値になりうる（is_summerはレース内で必ず同じ値）。
@@ -1544,7 +1533,7 @@ def calculate_jockey_distance_win_rate(df: pd.DataFrame) -> pd.DataFrame:
     work["distance"]    = pd.to_numeric(work["distance"], errors="coerce")
     work["dist_bucket"] = (work["distance"] // 200 * 200).astype("Int64")
     work["is_win"]      = np.where(work["rank"].notna(), (work["rank"] == 1).astype(float), np.nan)
-    global_mean         = work["is_win"].mean()
+    global_mean         = PRIOR_WIN
 
     work_sorted = work.sort_values([jockey_col, "dist_bucket", "race_id"], key=_chrono_key)
     rides = work_sorted.groupby([jockey_col, "dist_bucket"]).cumcount()
@@ -1579,7 +1568,7 @@ def calculate_trainer_distance_win_rate(df: pd.DataFrame) -> pd.DataFrame:
     work["distance"]    = pd.to_numeric(work["distance"], errors="coerce")
     work["dist_bucket"] = (work["distance"] // 200 * 200).astype("Int64")
     work["is_win"]      = np.where(work["rank"].notna(), (work["rank"] == 1).astype(float), np.nan)
-    global_mean         = work["is_win"].mean()
+    global_mean         = PRIOR_WIN
 
     work_sorted = work.sort_values([trainer_col, "dist_bucket", "race_id"], key=_chrono_key)
     rides = work_sorted.groupby([trainer_col, "dist_bucket"]).cumcount()
