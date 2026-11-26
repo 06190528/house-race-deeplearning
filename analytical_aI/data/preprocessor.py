@@ -462,7 +462,8 @@ def preprocess_data(raw_data: list[dict]) -> tuple[pd.DataFrame, list[int]]:
 
     # 全候補特徴量の数値カラムを平均補完
     num_candidate_cols = [c for c in ALL_CANDIDATE_COLS if c in df.columns and c not in CAT_COLS]
-    df[num_candidate_cols] = df[num_candidate_cols].fillna(df[num_candidate_cols].mean())
+    # 20261126: 全期間平均での補完は未来(テスト期間)を含むため廃止。欠損はNaNのまま(LightGBMがNaNを扱う)。
+    # df[num_candidate_cols] = df[num_candidate_cols].fillna(df[num_candidate_cols].mean())
 
     df = df.sort_values(by=["race_id", "horse_number"]).reset_index(drop=True)
 
