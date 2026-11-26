@@ -40,7 +40,8 @@ SEED_BASE = 100
 MAX_TRIALS = 40          # eval_v2.MAX_TRIALS_ON_DEV と同じ(同じdevへの試行回数の上限)
 EVAL_TIMEOUT = 60 * 40
 MODEL_TIMEOUT = 60 * 20
-SUSPECT_LL_GAIN = 0.01   # 1実験でこれ以上LLが改善したらリークを疑う(通常は1e-3以下)
+SUSPECT_LL_GAIN = 0.03   # 1実験でこれ以上LLが改善したらリークとして棄却(通常は1e-3以下。0.005超は切り詰め検定を必須にする)
+GATE_LL_GAIN = 0.005
 
 
 def now():
@@ -412,7 +413,19 @@ def main():
                     append_hist(name, kind, "SKIP", "コードの変更なし"); consecutive_fail += 1; continue
                 if sh([PY, "-m", "py_compile", *sorted(ALLOWED_FILES)]).returncode != 0:
                     git_reset_code(); append_hist(name, kind, "ERROR", "構文エラー"); consecutive_fail += 1; continue
+                newc = req.get("new_columns") or []
+                r = sh([PY, "-c", "from analytical_aI.data.preprocessor import FEATURE_COLS as F; print(*F)"])
+                now_feats = set(r.stdout.split())
+                if not newc or not set(newc) <= now_feats:
+                    git_reset_code()
+                    append_hist(name, kind, "SKIP", f"new_columnsがFEATURE_COLSに入っていない: {newc}")
+                    consecutive_fail += 1; continue
                 cand = run_eval(name)
+                used = set(json.loads((cand / "meta.json").read_text())["features"])
+                if not set(newc) <= used:
+                    git_reset_code()
+                    append_hist(name, kind, "ERROR", f"評価に新しい列が入っていない(dfに列が無い): {newc}")
+                    consecutive_fail += 1; continue
             else:
                 k, col = q[0]
                 name, kind = f"{k}:{col}", "mech"
@@ -424,7 +437,7 @@ def main():
             decision = res["decision"]
             if decision == "ACCEPT" and res["ll_gain_delta_mean"] > SUSPECT_LL_GAIN:
                 decision = "REJECT"; summary = "【リーク疑い: LL改善が大きすぎる】" + summary
-            if decision == "ACCEPT" and kind == "model":
+            if decision == "ACCEPT" and (kind == "model" or res["ll_gain_delta_mean"] > GATE_LL_GAIN):
                 ok, tail = leak_gate()
                 if not ok:
                     decision = "REJECT"; summary = f"【切り詰め検定で不一致: {tail}】" + summary
