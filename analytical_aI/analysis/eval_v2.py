@@ -97,6 +97,28 @@ def _fit_temperature(scores, df, starts):
     return float(np.exp(minimize_scalar(nll, bounds=(-4, 4), method="bounded").x))
 
 
+def _market_logp(df, starts):
+    n = len(df)
+    inv = 1.0 / df["odds"].values.astype(float)
+    pk = inv / np.repeat(np.add.reduceat(inv, starts), np.diff(np.r_[starts, n]))
+    return np.log(pk)
+
+
+def _fit_comb(scores, df, starts):
+    """市場アンカー: softmax(a*log p_mkt + b*score) の(a,b)を検証で最尤。モデルが市場の外に持つ情報の評価用。"""
+    from scipy.optimize import minimize
+    valid, win_pos = _winner_stats(df, starts)
+    lp = _market_logp(df, starts)
+    n = len(df)
+
+    def nll(ab):
+        p = _softmax(ab[0] * lp + ab[1] * scores, starts, n)
+        return -np.log(np.clip(p[win_pos[valid]], 1e-12, None)).mean()
+    ab = minimize(nll, [1.0, 0.1], method="Nelder-Mead").x
+    a0 = minimize(lambda x: nll([x[0], 0.0]), [1.0], method="Nelder-Mead").x[0]
+    return np.array([ab[0], ab[1], a0])
+
+
 def _split_train_val(train_df):
     """学習の末尾10%(日付順)を検証にする。 (t, v)"""
     from analytical_aI.data.chrono import chrono_races
@@ -108,28 +130,71 @@ def _split_train_val(train_df):
     return t, v
 
 
-def _fit_one(t, v, feats, seed):
+def _fit_one(t, v, feats, seed, objective="lambdarank"):
+    """objective: lambdarank(従来) / rank_xendcg / softmax(勝ち馬softmaxのNLLを自前で最適化) / resid(softmax + init_score=log p_mkt)。
+    resid の予測は log p_mkt を足した合計スコアで返す(_ResidModel)。"""
     import lightgbm as lgb
     from lightgbm.callback import early_stopping, log_evaluation
     from analytical_aI.config.hyperparams import BEST_HP
     from analytical_aI.data.preprocessor import CAT_COLS
-    gt = t.groupby("race_id", sort=False).size().tolist()
-    gv = v.groupby("race_id", sort=False).size().tolist()
     cats = [f for f in CAT_COLS if f in feats] or "auto"
-    m = lgb.LGBMRanker(objective="lambdarank", metric="ndcg", boosting_type="gbdt",
-                       n_estimators=1000, importance_type="gain", random_state=seed,
-                       n_jobs=1, verbose=-1, **BEST_HP)
-    m.fit(t[feats], t["label"], group=gt, eval_set=[(v[feats], v["label"])], eval_group=[gv],
-          eval_at=[3, 5], categorical_feature=cats,
-          callbacks=[early_stopping(stopping_rounds=50, verbose=False), log_evaluation(period=-1)])
-    return m
+    if objective in ("lambdarank", "rank_xendcg"):
+        gt = t.groupby("race_id", sort=False).size().tolist()
+        gv = v.groupby("race_id", sort=False).size().tolist()
+        kw = dict(objective=objective, metric="ndcg") if objective == "lambdarank" else dict(objective=objective, metric="ndcg")
+        m = lgb.LGBMRanker(boosting_type="gbdt", n_estimators=1000, importance_type="gain", random_state=seed,
+                           n_jobs=1, verbose=-1, **kw, **BEST_HP)
+        m.fit(t[feats], t["label"], group=gt, eval_set=[(v[feats], v["label"])], eval_group=[gv],
+              eval_at=[3, 5], categorical_feature=cats,
+              callbacks=[early_stopping(stopping_rounds=50, verbose=False), log_evaluation(period=-1)])
+        return m
+    resid = objective == "resid"
+    t = t.reset_index(drop=True); v = v.reset_index(drop=True)
+    _, st = _race_index(t); _, sv = _race_index(v)
+    yt = (t["label"].values == 3).astype(float); yv = (v["label"].values == 3).astype(float)
+    nt, nv = len(t), len(v)
+    Yt = np.repeat(np.add.reduceat(yt, st), np.diff(np.r_[st, nt]))
+
+    def fobj(y_true, y_pred):
+        p = _softmax(y_pred, st, nt)
+        return p * Yt - yt, np.maximum(p * (1 - p) * Yt, 1e-6)
+
+    def feval(y_true, y_pred):
+        p = _softmax(y_pred, sv, nv)
+        okr = np.add.reduceat(yv, sv) > 0
+        pw = np.add.reduceat(p * yv, sv)
+        return "race_nll", float(-np.log(np.clip(pw[okr], 1e-12, None)).mean()), False
+
+    hp = {k: v_ for k, v_ in BEST_HP.items()}
+    m = lgb.LGBMRegressor(objective=fobj, metric="None", boosting_type="gbdt", n_estimators=1000, random_state=seed,
+                          n_jobs=1, verbose=-1, **hp)
+    kw = {}
+    if resid:
+        kw = dict(init_score=_market_logp(t, st), eval_init_score=[_market_logp(v, sv)])
+    m.fit(t[feats], yt, eval_set=[(v[feats], yv)], eval_metric=feval, categorical_feature=cats,
+          callbacks=[early_stopping(stopping_rounds=50, verbose=False), log_evaluation(period=-1)], **kw)
+    return _ResidModel(m) if resid else m
+
+
+class _ResidModel:
+    """residモデル。predictは木の出力だけ。市場のlog確率は_avg_scoreで足す。"""
+    def __init__(self, m):
+        self.m = m
+
+    def predict(self, X):
+        return self.m.predict(X)
 
 
 def _avg_score(models, df, feats):
-    return np.mean([m.predict(df[feats]) for m in models], axis=0)
+    sc = np.mean([m.predict(df[feats]) for m in models], axis=0)
+    if isinstance(models[0], _ResidModel):   # 残差モデル: 市場のlog確率を足して、合計スコアにする
+        d = df.reset_index(drop=True)
+        _, st = _race_index(d)
+        sc = sc + _market_logp(d, st)
+    return sc
 
 
-def _race_table(test_df, scores, a, fold):
+def _race_table(test_df, scores, a, fold, ab=None):
     """レースごとの結果表: ll_mkt, ll_mod, 各ルールのstake/ret。"""
     test_df = test_df.reset_index(drop=True)
     codes, starts = _race_index(test_df)
@@ -150,6 +215,11 @@ def _race_table(test_df, scores, a, fold):
     wp = np.where(valid, win_pos, 0)
     out["ll_mkt"] = -np.log(np.clip(pk[wp], 1e-12, None))
     out["ll_mod"] = -np.log(np.clip(pm[wp], 1e-12, None))
+    if ab is not None:
+        # 市場だけの再較正 softmax(a0*log p_mkt)(b=0)。ll_combとの差=モデルのスコアの純粋な寄与
+        out["ll_mktcal"] = -np.log(np.clip(_softmax(ab[2] * np.log(pk), starts, n)[wp], 1e-12, None))
+        pc = _softmax(ab[0] * np.log(pk) + ab[1] * scores, starts, n)
+        out["ll_comb"] = -np.log(np.clip(pc[wp], 1e-12, None))
     for i, (ev_t, p_t) in enumerate(RULES):
         mask = (ev > ev_t) & (pm > p_t)
         w = np.where(mask, pm, 0.0)
@@ -188,22 +258,26 @@ def cmd_run(args):
         folds.append((k, t, v.reset_index(drop=True), df[(df["date"] >= s0) & (df["date"] < e0)],
                       train_df["race_id"].nunique()))
     with ThreadPoolExecutor(max_workers=args.workers) as ex:
-        futs = [[ex.submit(_fit_one, t, v, feats, sd) for sd in seeds] for (k, t, v, te, nt) in folds]
+        futs = [[ex.submit(_fit_one, t, v, feats, sd, args.objective) for sd in seeds] for (k, t, v, te, nt) in folds]
         fold_models = [[f.result() for f in fs] for fs in futs]
     parts = []
     for (k, t, v, test_df, ntr), models in zip(folds, fold_models):
         _, vstarts = _race_index(v)
         a = _fit_temperature(_avg_score(models, v, feats), v, vstarts)
-        tbl = _race_table(test_df, _avg_score(models, test_df, feats), a, k)
+        vsc = _avg_score(models, v, feats)
+        ab = _fit_comb(vsc, v, vstarts)
+        tbl = _race_table(test_df, _avg_score(models, test_df, feats), a, k, ab)
         parts.append(tbl)
+        print("best_iter:", [getattr(m, "best_iteration_", None) or getattr(getattr(m, "m", None), "best_iteration_", None) for m in models], flush=True)
         print(f"fold {k}: train_races={ntr} test_races={len(tbl)} "
-              f"T_scale={a:.3f} LLgain={np.mean(tbl['ll_mkt']-tbl['ll_mod']):+.5f}", flush=True)
+              f"T_scale={a:.3f} LLgain={np.mean(tbl['ll_mkt']-tbl['ll_mod']):+.5f} "
+              f"comb(a,b)=({ab[0]:.2f},{ab[1]:.3f}) 市場超過LL={np.mean(tbl['ll_mkt']-tbl['ll_comb']):+.5f} 市場再較正のみ={np.mean(tbl['ll_mkt']-tbl['ll_mktcal']):+.5f}", flush=True)
     res = pd.concat(parts, ignore_index=True)
     out = Path(args.out)
     out.mkdir(parents=True, exist_ok=True)
     res.to_pickle(out / "races.pkl")
     (out / "meta.json").write_text(json.dumps({
-        "seeds": seeds, "features": feats, "holdout": bool(args.holdout), "n_races": len(res)}, ensure_ascii=False))
+        "seeds": seeds, "objective": args.objective, "features": feats, "holdout": bool(args.holdout), "n_races": len(res)}, ensure_ascii=False))
     print(f"保存: {out}/races.pkl ({len(res)}レース)")
 
 
@@ -258,6 +332,14 @@ def cmd_describe(args):
     gain = (df["ll_mkt"] - df["ll_mod"]).values
     bm = _boot_means(gain, rng)
     print(f"races={len(df)}  LLgain(市場-モデル)={gain.mean():+.5f}  99%CI=[{np.quantile(bm,.005):+.5f},{np.quantile(bm,.995):+.5f}]")
+    if "ll_comb" in df:
+        cg = (df["ll_mkt"] - df["ll_comb"]).values
+        cb = _boot_means(cg, rng)
+        print(f"市場アンカー(ll_comb): 市場に対する改善={cg.mean():+.5f} 99%CI=[{np.quantile(cb,.005):+.5f},{np.quantile(cb,.995):+.5f}]  (>0なら、市場の外の情報を持っている)")
+        if "ll_mktcal" in df:
+            mg = (df["ll_mktcal"] - df["ll_comb"]).values
+            mb = _boot_means(mg, rng)
+            print(f"モデルの純粋な寄与(市場再較正のみ→ll_comb)={mg.mean():+.5f} 99%CI=[{np.quantile(mb,.005):+.5f},{np.quantile(mb,.995):+.5f}]  (これが本当の指標)")
     for k, g in df.groupby("fold"):
         print(f"  fold{k}: races={len(g)} LLgain={(g.ll_mkt-g.ll_mod).mean():+.5f}")
     for i, r in enumerate(RULES):
@@ -285,8 +367,9 @@ def cmd_compare(args):
         reasons.append(f"LL差の平均={d.mean():+.5f} < 最小効果{MIN_EFFECT}(seed運の幅)")
     if not all(v > 0 for v in folds.values()):
         reasons.append(f"フォールドで符号が揃わない: {folds}")
-    if not roi_b - roi_a >= 0:
-        reasons.append(f"主ルールROI差={roi_b-roi_a:+.2f}pt < 0")
+    roi_hi = float(np.nanquantile(rd, .975))
+    if roi_hi < 0:   # 20261126 13:4x変更: 点推定>=0 はROIの標準誤差(約3pt)に埋もれる偶然判定だったので、「有意に悪化」だけ棄却
+        reasons.append(f"主ルールROI差={roi_b-roi_a:+.2f}pt、95%CI上限={roi_hi:+.1f} < 0(有意に悪化)")
     res = {
         "decision": "ACCEPT" if not reasons else "REJECT",
         "reasons": reasons,
@@ -295,6 +378,11 @@ def cmd_compare(args):
         "roi_delta_ci95": [float(np.nanquantile(rd, .025)), float(np.nanquantile(rd, .975))],
         "roi_delta_se": float(np.nanstd(rd)), "n_races": len(a),
     }
+    if "ll_comb" in a and "ll_comb" in b:
+        dc = (a["ll_comb"] - b["ll_comb"]).values
+        cbm = _boot_means(dc, rng)
+        res["comb_delta_mean"] = float(dc.mean()); res["comb_delta_lb"] = float(np.quantile(cbm, ALPHA))
+        print(f"  [参考] 市場アンカーLLの改善差(候補-基準)={dc.mean():+.5f} 下限{res['comb_delta_lb']:+.5f}")
     line = (f"{res['decision']}: LL差 {res['ll_gain_delta_mean']:+.5f} (下限{lb:+.5f}), フォールド {list(folds.values())}, "
             f"ROI {roi_a:.2f}->{roi_b:.2f} (差{res['roi_delta']:+.2f}pt, 95%CI {res['roi_delta_ci95'][0]:+.1f}〜{res['roi_delta_ci95'][1]:+.1f})")
     print(line)
@@ -315,6 +403,7 @@ def main():
     r.add_argument("--exclude", nargs="*", default=[])
     r.add_argument("--include", nargs="*", default=[])
     r.add_argument("--holdout", action="store_true")
+    r.add_argument("--objective", default="lambdarank", choices=["lambdarank", "rank_xendcg", "softmax", "resid"])
     r.set_defaults(f=cmd_run)
     c = sub.add_parser("compare")
     c.add_argument("--base", required=True)
