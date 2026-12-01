@@ -59,3 +59,9 @@ functions/scrape/keibalab/netkeiba_to_keibalab_id.json/loop_state/
 /runs/
 /loop_state/
 /runs/
+
+# 増分スクレイプ・追い切り・オッズ時系列の取得データ
+functions/scrape/raceRawHtmlData_new/
+functions/scrape/oikiriRawHtmlData/
+functions/scrape/keibaoddsRawJsonData_full/
+loop_state_lambdarank_*/
