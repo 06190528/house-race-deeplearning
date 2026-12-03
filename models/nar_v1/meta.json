@@ -1,0 +1,113 @@
+{
+ "frozen_on": "2026-12-03",
+ "train_races": 35598,
+ "train_date_min": "2021-07-27",
+ "train_date_max": "2026-11-26",
+ "seeds": [
+  100,
+  101,
+  102,
+  103,
+  104
+ ],
+ "odds_col": "最後のclock時点の単勝オッズ(odds_pre)",
+ "commit": "95447eebe2280f92f5ead46e9595b5ac798153f7",
+ "variants": {
+  "base": {
+   "features": [
+    "age",
+    "sex",
+    "horse_weight",
+    "weight_change",
+    "track_type",
+    "last_3f_zscore",
+    "prev_time_diff",
+    "prev_rank_ratio",
+    "jockey_win_rate_relative",
+    "distance_diff",
+    "horse_track_win_rate",
+    "prev_prize_median_5",
+    "weight_carried_ratio_relative",
+    "jockey_win_rate_expanding_relative",
+    "venue_code",
+    "rank_trend_5",
+    "horse_fast_pace_rank_ratio",
+    "owner_win_rate_expanding",
+    "horse_crowded_front_rank_ratio",
+    "sire_win_rate_expanding_relative",
+    "sire_win_rate_expanding",
+    "horse_track_condition_win_rate",
+    "horse_track_condition_win_rate_relative",
+    "horse_distance_win_rate_relative"
+   ],
+   "temperature": 1.040120998385246,
+   "files": {
+    "seed100.txt": "4ee4dd9b6def4209f280c40b4914ac39e460f4d0dc3a9e71b6f867cf67554225",
+    "seed101.txt": "9ef13800084e77e64025e145fb92e3d43103b3c5d6a429be3793f68297745fd1",
+    "seed102.txt": "0a10407e8d4a90d98481a69c5fc1bf8828925d77432437e0dbb0f316349368cb",
+    "seed103.txt": "52a97fa7e95b26c182af33c4e38bc01c437a36d81bbc66dcfffbbcd3352435d5",
+    "seed104.txt": "2d67607c52f3c082ae31551cae96cd566585f576eab8cbda7394e78714821d45"
+   },
+   "best_iters": [
+    204,
+    70,
+    177,
+    107,
+    197
+   ]
+  },
+  "b1": {
+   "features": [
+    "age",
+    "sex",
+    "horse_weight",
+    "weight_change",
+    "track_type",
+    "last_3f_zscore",
+    "prev_time_diff",
+    "prev_rank_ratio",
+    "jockey_win_rate_relative",
+    "distance_diff",
+    "horse_track_win_rate",
+    "prev_prize_median_5",
+    "weight_carried_ratio_relative",
+    "jockey_win_rate_expanding_relative",
+    "venue_code",
+    "rank_trend_5",
+    "horse_fast_pace_rank_ratio",
+    "owner_win_rate_expanding",
+    "horse_crowded_front_rank_ratio",
+    "sire_win_rate_expanding_relative",
+    "sire_win_rate_expanding",
+    "horse_track_condition_win_rate",
+    "horse_track_condition_win_rate_relative",
+    "horse_distance_win_rate_relative",
+    "days_since_last_race",
+    "days_since_last_race_relative",
+    "prev_speed_index_expanding",
+    "prev_speed_index_expanding_relative",
+    "class_uplift",
+    "horse_quality_win_rate",
+    "horse_avg_race_level",
+    "horse_quality_win_rate_relative",
+    "jockey_changed",
+    "jockey_change_upgrade"
+   ],
+   "temperature": 1.0214579433377886,
+   "files": {
+    "seed100.txt": "2a91ba0c276bb9fe6a8766e2ed18b5370b6223966515754a105f44880c8ea5d4",
+    "seed101.txt": "3d5b76103fa20cc6d7fc872dae9cf525cbcf66156ac3b443c71091ba0f573343",
+    "seed102.txt": "4acb47a5cf2c6ecaf9e664275626e60a981d538fd36925924b09c5b4212d55a2",
+    "seed103.txt": "e6c34c80d272b7eaed3db54693cdbd0061d43453da0ed90fbdf91c10fa84d763",
+    "seed104.txt": "74a64de7c3904c01f1c298cea1161739e9056df4e33f96cc1558e4c87193b25e"
+   },
+   "best_iters": [
+    326,
+    350,
+    214,
+    256,
+    156
+   ]
+  }
+ }
+}
