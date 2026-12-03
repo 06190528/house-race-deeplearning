@@ -68,3 +68,5 @@ loop_state_lambdarank_*/
 functions/scrape/keibaoddsRawJsonData_nar/
 functions/scrape/netkeibaHorseRawHtmlData/
 functions/scrape/liveOddsRawData/
+functions/scrape/jraBabaPdf/
+functions/scrape/survey_cyokyo/
