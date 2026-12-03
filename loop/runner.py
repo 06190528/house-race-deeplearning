@@ -7,7 +7,7 @@
   .venv/bin/python3 loop/runner.py --setup-only       # worktree・バックアップ・基準の作成だけ
 止める: `touch loop_state/STOP`(次の区切りで正常終了)。
 状態: loop_state/ (history.tsv=全実験の結果, runs/<name>/=評価結果, logs/=モデル起動のログ, STOP, lock)
-作業場所: 専用worktree(WORKTREE)のブランチ loop/20261126。メインの作業ツリー・data・racedataは触らない。
+作業場所: 専用worktree(WORKTREE)のブランチ loop/20261201(bde03db=resid構造から分岐。評価は --objective resid・5seeds)。メインの作業ツリー・data・racedataは触らない。
 
 ループ:
   (a) 機械的な実験(FEATURE_COLSに既存の候補列を足す/外す)と、(b)モデルが考える新特徴量 を交互に回す。
@@ -30,18 +30,20 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parent.parent
 WT = Path("/Users/kitano/pj/house-race-loop")
-BRANCH = "loop/20261126"
+BRANCH = "loop/20261201"
 STATE = REPO / "loop_state"
 RUNS = STATE / "runs"
 HIST = STATE / "history.tsv"
 PY = str(REPO / ".venv/bin/python3")
 ALLOWED_FILES = {"analytical_aI/data/feature_engineering.py", "analytical_aI/data/preprocessor.py"}
 SEED_BASE = 100
-MAX_TRIALS = 40          # eval_v2.MAX_TRIALS_ON_DEV と同じ(同じdevへの試行回数の上限)
+MAX_TRIALS = 100         # 20261203変更: 40→100。基準固定+確認段階を分けるため。旧履歴の試行(約39件)をPRIOR_TRIALSとして通算で数える
+PRIOR_TRIALS = 39
+ACCEPT_DIR = STATE / "accepted"
 EVAL_TIMEOUT = 60 * 40
 MODEL_TIMEOUT = 60 * 20
-SUSPECT_LL_GAIN = 0.03   # 1実験でこれ以上LLが改善したらリークとして棄却(通常は1e-3以下。0.005超は切り詰め検定を必須にする)
-GATE_LL_GAIN = 0.005
+SUSPECT_LL_GAIN = 0.01   # 1実験でこれ以上LLが改善したらリークとして棄却(通常は1e-3以下。0.005超は切り詰め検定を必須にする)
+GATE_LL_GAIN = 0.003
 
 
 def now():
@@ -69,6 +71,9 @@ def data_fingerprint():
         for root, dirs, files in os.walk(REPO / rel):
             if "cache" in dirs and rel == "data":
                 dirs.remove("cache")   # キャッシュはloaderが更新するので対象外
+            if rel == "data" and root == str(REPO / "data"):
+                dirs[:] = [d for d in dirs if d not in ("cache", "external")]
+                files = [f for f in files if not f.startswith("keibaodds")]
             for f in files:
                 st = os.stat(os.path.join(root, f))
                 n += 1
@@ -187,7 +192,7 @@ def mech_queue():
 # ------------------------------------------------------------------ 評価
 def run_eval(name, extra=()):
     out = RUNS / name
-    cmd = [PY, "-m", "analytical_aI.analysis.eval_v2", "run", "--out", str(out), "--seed-base", str(SEED_BASE), *extra]
+    cmd = [PY, "-m", "analytical_aI.analysis.eval_v2", "run", "--out", str(out), "--seed-base", str(SEED_BASE), "--objective", "resid", "--seeds", "5", *extra]
     r = sh(cmd, timeout=EVAL_TIMEOUT)
     (STATE / "logs" / f"eval_{name.replace(':', '_')}.log").write_text((r.stdout or "")[-4000:] + "\n" + (r.stderr or "")[-4000:])
     if r.returncode != 0 or not (out / "races.pkl").exists():
@@ -352,13 +357,10 @@ def main():
     fp0 = data_fingerprint()
     base = RUNS / "base"
     if not (base / "races.pkl").exists():
-        if (REPO / "runs/A10/races.pkl").exists():
-            shutil.copytree(REPO / "runs/A10", base)   # 基準=現行コード・10seeds・seed-base 100 の評価(事前に実施済み)
-        else:
-            log("基準を評価"); shutil.copytree(run_eval("base_eval"), base)
+        log("基準を評価(統合後のデータで再評価。26特徴量・resid・5seeds)"); shutil.copytree(run_eval("base_eval"), base)
     save_cache()
     consecutive_rejects = consecutive_fail = 0
-    n_trials = len(tried_names() - {"base"})
+    n_trials = PRIOR_TRIALS + len(tried_names() - {"base"})
     it = 0
     stop_reason = None
     while True:
@@ -442,20 +444,19 @@ def main():
                 if not ok:
                     decision = "REJECT"; summary = f"【切り詰め検定で不一致: {tail}】" + summary
             if decision == "ACCEPT":
+                # 20261203変更: 基準を固定する(勝者の呪い・A+B混在の対策)。ACCEPTはパッチとして保存し、コードは元に戻す。
+                # 採用候補の組み合わせは、最後に確認窓で別途検証する。
+                ACCEPT_DIR.mkdir(exist_ok=True)
                 if kind == "mech":
                     k, col = name.split(":")
-                    edit_feature_cols(add=col if k == "add" else None, drop=col if k == "drop" else None)
-                    # preprocessor.pyが変わったのでキャッシュを作り直してから、基準のキャッシュとして退避する
-                    sh([PY, "-c", "from analytical_aI.config.index import DATA_PATH;"
-                        "from analytical_aI.data.loader import load_and_preprocess_data as l; l(str(DATA_PATH))"], timeout=3600)
-                git_commit(f"loop: {name} を採用 ({summary[:120]})")
-                shutil.rmtree(base, ignore_errors=True)
-                shutil.copytree(cand, base)
-                save_cache()   # 機械的な実験ではこの時点で再前処理済み
+                    (ACCEPT_DIR / f"{name.replace(':', '_')}.txt").write_text(f"{k} {col}\n{summary}\n")
+                else:
+                    diff = sh(["git", "diff", "--", *sorted(ALLOWED_FILES)], check=True).stdout
+                    (ACCEPT_DIR / f"{name}.patch").write_text(diff)
+                    (ACCEPT_DIR / f"{name}.json").write_text(json.dumps({"request": req, "summary": summary}, ensure_ascii=False))
+                    git_reset_code()
+                worklog(f"ACCEPT候補(基準固定): {name} {summary[:160]}")
                 consecutive_rejects = 0
-                if kind == "mech":
-                    # FEATURE_COLSが変わった=キャッシュキーが変わる。基準は同じ特徴量集合の評価結果なのでそのまま使える
-                    pass
             else:
                 if kind == "model":
                     git_reset_code()

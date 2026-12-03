@@ -167,6 +167,7 @@ def _fit_one(t, v, feats, seed, objective="lambdarank"):
         return "race_nll", float(-np.log(np.clip(pw[okr], 1e-12, None)).mean()), False
 
     hp = {k: v_ for k, v_ in BEST_HP.items()}
+    hp.update(json.loads(os.environ.get("EVAL_HP_JSON", "{}")))   # HP実験用(例: EVAL_HP_JSON='{"num_leaves":15}')。未設定なら従来どおり
     m = lgb.LGBMRegressor(objective=fobj, metric="None", boosting_type="gbdt", n_estimators=1000, random_state=seed,
                           n_jobs=1, verbose=-1, **hp)
     kw = {}

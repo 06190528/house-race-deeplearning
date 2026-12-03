@@ -65,3 +65,6 @@ functions/scrape/raceRawHtmlData_new/
 functions/scrape/oikiriRawHtmlData/
 functions/scrape/keibaoddsRawJsonData_full/
 loop_state_lambdarank_*/
+functions/scrape/keibaoddsRawJsonData_nar/
+functions/scrape/netkeibaHorseRawHtmlData/
+functions/scrape/liveOddsRawData/

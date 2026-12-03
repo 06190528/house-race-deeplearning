@@ -52,7 +52,7 @@ def fetch_page(race_date: str, page: int) -> dict:
     for attempt in range(5):
         resp = requests.get(BASE_URL, headers=HEADERS, params={
             "page": page, "race_kind": "jra", "race_date": race_date,
-        }, timeout=30)
+        }, timeout=90)
         if resp.status_code in (429, 503) and attempt < 4:
             print(f"  {resp.status_code}: {wait}s待って再試行", flush=True)
             time.sleep(wait); wait *= 2
@@ -72,7 +72,10 @@ def fetch_date(race_date: str) -> dict:
         page += 1
         time.sleep(SLEEP_SEC)
         data = fetch_page(race_date, page)
-        new = [r for r in data["jra_info"]["race_info"] if r["link_info"]["netkeiba"] not in seen]
+        ri = (data.get("jra_info") or {}).get("race_info")
+        if not ri:   # 最終ページを過ぎるとrace_infoがnullになる(total_countと重複で数が合わない日がある)
+            break
+        new = [r for r in ri if r["link_info"]["netkeiba"] not in seen]
         if not new:
             break
         for r in new:
@@ -87,6 +90,11 @@ def main():
 
     print("取得可能日付を確認中...", flush=True)
     dates = fetch_date_list()
+    # 並列実行: `fetch_keibaodds.py K N` で、日付のうち i%N==K のものだけ担当(引数は必ず明示)
+    if len(sys.argv) == 3:
+        k, n = int(sys.argv[1]), int(sys.argv[2])
+        dates = [d for i, d in enumerate(dates) if i % n == k]
+    print(f"担当: {sys.argv[1:] or '全部'}", flush=True)
     print(f"対象: {len(dates)}日分 ({dates[-1]} 〜 {dates[0]})", flush=True)
 
     skipped = saved = errors = 0
@@ -112,9 +120,10 @@ def main():
         except Exception as e:
             print(f"[{i:3d}/{len(dates)}] {race_date} エラー: {e}", flush=True)
             errors += 1
+            time.sleep(60)  # 障害時は長めに休む
             consecutive_err = locals().get("consecutive_err", 0) + 1
-            if consecutive_err >= 3:
-                print("3日連続エラー。取得元を休ませるため停止(再実行で再開)", flush=True)
+            if consecutive_err >= 5:
+                print("5日連続エラー。取得元を休ませるため停止(再実行で再開)", flush=True)
                 break
         else:
             consecutive_err = 0
