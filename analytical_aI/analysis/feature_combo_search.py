@@ -45,6 +45,7 @@ from analytical_aI.config.index import DATA_PATH, TRAIN_RATIO
 from analytical_aI.config.hyperparams import BEST_HP
 from analytical_aI.data.loader import load_and_split_data
 from analytical_aI.data.preprocessor import CAT_COLS, ALL_CANDIDATE_COLS, FEATURE_COLS
+from analytical_aI.data.chrono import chrono_races
 
 optuna.logging.set_verbosity(optuna.logging.WARNING)
 
@@ -52,17 +53,16 @@ optuna.logging.set_verbosity(optuna.logging.WARNING)
 FIXED_FEATURES = FEATURE_COLS
 
 # 今回探索する新候補特徴量
-# 以下は combo search（20260516）で不採用:
-#   avg_time_gap_normalized, race_last3f_zscore, horse_fast_close_rank_ratio, horse_slow_close_rank_ratio
-#   horse_venue_win_rate, horse_venue_win_rate_relative（combo_remaining で Round1 改善なし）
-NEW_CANDIDATES = [
-    # 20260711 新候補: 体重トレンド・レース番号・前走オッズ履歴・レース格
-    "horse_weight_trend",
-    "race_number",
-    "prev_odds_expanding",
-    "race_grade",
-    # omega_score は keibalab スクレイプ未完（15k/87k = 18%）のため除外
-]
+# 20260714 出走間隔・母父産駒勝率は combo v4 で全不採用（91.12% < 91.10%改善なし、logs/20260714_1200_combo_v4_days_maternal.md）
+# 20260920 乗り替わりの質（jockey_change_upgrade）は不採用（ROI 89.07% < 91.10%、logs/20260920_1200_jockey_change_upgrade.md）
+# 20260920 Phase1で4つ選出されたが Phase2 ROI では全て悪化・不採用（ベースライン95.57% > 各候補追加版）
+#   logs/nohup_combo_domain_batch1_phase1only_20260920.out, logs/nohup_combo_domain_batch1_phase2_20260920.out
+# 20260921 horse_weight_trend_3m/weighted は共に不採用（89.35%/89.47% < 91.10%）
+#   logs/nohup_combo_weight_trend_3m_20260921.out, logs/nohup_combo_weight_trend_weighted_20260921.out
+# 20260921 季節×性別・季節×馬齢は不採用（90.00%/89.93% < 91.10%）
+#   logs/20260921_1216_seasonal_interaction_rejected_and_leak_bug.md
+# ドメイン知識レポート由来の候補（計11個）は全て評価済み・不採用。次のテーマ着手までは空にしておく
+NEW_CANDIDATES: list[str] = []
 
 CANDIDATE_FEATURES = ALL_CANDIDATE_COLS
 
@@ -147,7 +147,7 @@ def calculate_roi(df, bet_threshold, win_rate_threshold, race_budget=100):
 
 
 def run_single_seed(seed, train_df, unseen_df, features, inner_optuna_trials):
-    unique_races = sorted(train_df['race_id'].unique())
+    unique_races = chrono_races(train_df)
     split_idx = int(len(unique_races) * 0.8)
     train_races = set(unique_races[:split_idx])
     val_races   = set(unique_races[split_idx:])
@@ -179,7 +179,7 @@ def run_single_seed(seed, train_df, unseen_df, features, inner_optuna_trials):
     )
     df['expected_value'] = df['predicted_win_rate'] * df['odds']
 
-    all_races  = sorted(df['race_id'].unique())
+    all_races  = chrono_races(df)
     split      = len(all_races) // 2
     df_optuna  = df[df['race_id'].isin(all_races[:split])]
     df_test    = df[df['race_id'].isin(all_races[split:])]
@@ -208,7 +208,7 @@ def run_single_seed(seed, train_df, unseen_df, features, inner_optuna_trials):
 
 def run_single_seed_fast(seed, train_df, unseen_df, features):
     """NDCG@3 + Precision@1 で高速評価（inner Optuna なし）"""
-    unique_races = sorted(train_df['race_id'].unique())
+    unique_races = chrono_races(train_df)
     split_idx = int(len(unique_races) * 0.8)
     train_races = set(unique_races[:split_idx])
     val_races   = set(unique_races[split_idx:])
