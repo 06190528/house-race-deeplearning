@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  発走前オッズ定期保存の launchd ひな形。【まだ登録していない】。登録はユーザーが確認してから。
+
+  登録:   cp functions/scrape/launchd_live_odds.plist.template ~/Library/LaunchAgents/com.kitano.house-race.live-odds.plist
+          launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.kitano.house-race.live-odds.plist
+  確認:   launchctl print gui/$(id -u)/com.kitano.house-race.live-odds | head ; tail logs/live_odds.out
+  解除:   launchctl bootout gui/$(id -u)/com.kitano.house-race.live-odds ; rm ~/Library/LaunchAgents/com.kitano.house-race.live-odds.plist
+
+  - 毎60秒に1回、fetch_live_odds.py を起動(窓に入っているものだけ取得して終了。常駐しない)。
+  - 二重起動は flock で防ぐ。レースが無い日は日程確認が1時間に1回。開催日でも窓に入っていない時間帯は、日程確認(15分に1回、発走35分前以降は2分に1回)以外の通信をしない。
+  - Mac がスリープ中は動かない。開催時間帯(NAR 10:00〜21:00, JRA 9:30〜16:30)は起こしておく必要がある:
+      pmset schedule wakeorpoweron / または caffeinate -i を別途 / システム設定で「ディスプレイオフ時もスリープしない」。
+  - python3 は requests の入っている .venv のものを使う(/opt/homebrew/bin/python3 には requests が無い)。ログは .log 拡張子だと .gitignore されるので .out にしている(量は毎分1〜2行程度。肥大したら newsyslog か手動で切る)。
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key><string>com.kitano.house-race.live-odds</string>
+  <key>ProgramArguments</key>
+  <array>
+    <string>/Users/kitano/pj/house-race-deeplearning/.venv/bin/python3</string>
+    <string>/Users/kitano/pj/house-race-deeplearning/functions/scrape/fetch_live_odds.py</string>
+    <string>--kind</string><string>nar,jra</string>
+  </array>
+  <key>WorkingDirectory</key><string>/Users/kitano/pj/house-race-deeplearning/functions/scrape</string>
+  <key>StartInterval</key><integer>60</integer>
+  <key>RunAtLoad</key><true/>
+  <key>StandardOutPath</key><string>/Users/kitano/pj/house-race-deeplearning/logs/live_odds.out</string>
+  <key>StandardErrorPath</key><string>/Users/kitano/pj/house-race-deeplearning/logs/live_odds.err.out</string>
+</dict>
+</plist>
