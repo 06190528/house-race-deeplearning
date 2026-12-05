@@ -1,0 +1,107 @@
+"""クローラの発射間隔を、サイトの様子を見ながら自動で調整する(AIMD方式)。
+  - 異常がなければ、一定時間ごとに間隔を少しずつ縮める(速くする)。下限(floor)より速くしない
+  - 5xx/429の増加、または応答時間の急な悪化(=ブロックの前兆)を見たら、間隔を2倍にして(速度を半分に)、しばらく上げない
+  - 403などで本当にブロックされたら(block())、そのときの速度の半分より速い設定を、以後は使わない(floorを引き上げて保存)
+  - 通信エラー(status 0)は回線の問題なので、サイトの評価には使わない
+  状態は <data>/rate.json に保存(間隔と、学んだ下限)。再起動しても引き継ぐ。
+使い方: r = AdaptiveRate(path, start=1.5, floor=0.8); 毎回の発射前に r.get()、結果を r.record(status, 秒数)、ブロック時に r.block()
+"""
+import json
+import statistics
+import threading
+import time
+from collections import deque
+from datetime import datetime
+from pathlib import Path
+
+
+class AdaptiveRate:
+    def __init__(self, path, start, floor, stage_floor=0, stage_after=3600, up_every=600, up_factor=0.85, hold=1800, lat_ratio=2.5, bad_limit=3):
+        self.path, self.lock = Path(path), threading.Lock()
+        self.start, self.floor = start, floor
+        self.final_floor, self.stage_after, self.unlocked = floor, stage_after, False
+        self.staged = 0 < floor < stage_floor < start   # 段階的に下げる(まず stage_floor、そこで stage_after 秒問題なければ floor まで)
+        if self.staged:
+            self.floor = stage_floor
+        self.at_floor_since = None
+        self.up_every, self.up_factor, self.hold, self.lat_ratio, self.bad_limit = up_every, up_factor, hold, lat_ratio, bad_limit
+        self.max_interval = start * 3          # これより遅くはしない
+        self.learned_floor = 0.0
+        self.interval = start
+        try:
+            s = json.loads(self.path.read_text(encoding="utf-8"))
+            self.learned_floor = s.get("learned_floor", 0.0)
+            if self.staged and s.get("unlocked"):
+                self.unlocked, self.floor = True, self.final_floor
+            self.floor = max(self.floor, s.get("learned_floor", 0))   # 設定の下限は保存せず、ブロックで学んだ下限だけ引き継ぐ
+            self.max_interval = max(self.max_interval, self.floor)
+            self.interval = min(max(s.get("interval", start), self.floor), self.max_interval)
+        except Exception:
+            pass
+        now = time.monotonic()
+        self.last_change, self.hold_until, self.last_warn = now, 0.0, 0.0
+        self.recent = deque(maxlen=20)         # 直近の「異常か」(5xx/429)
+        self.lat = deque(maxlen=20)
+        self.base_lat = []                     # 最初の30件の応答時間(基準)
+        self._log(f"開始 interval={self.interval:.2f}s floor={self.floor:.2f}s")
+
+    def _log(self, m):
+        print(f"[rate {datetime.now():%H:%M:%S}] {m}", flush=True)
+
+    def _save(self):
+        try:
+            self.path.write_text(json.dumps({"interval": self.interval, "learned_floor": self.learned_floor, "unlocked": self.unlocked}), encoding="utf-8")
+        except Exception:
+            pass
+
+    def get(self):
+        return self.interval
+
+    def record(self, status, latency):
+        if status == 0:
+            return
+        with self.lock:
+            now = time.monotonic()
+            self.recent.append(status >= 500 or status == 429)
+            if status == 200:
+                if len(self.base_lat) < 30:
+                    self.base_lat.append(latency)
+                else:
+                    self.lat.append(latency)
+            bad = sum(self.recent)
+            slow = (len(self.lat) == 20 and len(self.base_lat) >= 30
+                    and statistics.mean(self.lat) > self.lat_ratio * statistics.median(self.base_lat))
+            if bad >= self.bad_limit or slow:
+                if now - self.last_warn > 60:
+                    self.last_warn = now
+                    old = self.interval
+                    self.interval = min(self.interval * 2, self.max_interval)
+                    self.hold_until, self.last_change = now + self.hold, now
+                    self.recent.clear(); self.lat.clear(); self.at_floor_since = None
+                    self._log(f"前兆(5xx/429 {bad}件, 遅延{'あり' if slow else 'なし'}) interval {old:.2f}->{self.interval:.2f}s、{self.hold//60}分は上げない")
+                    self._save()
+                return
+            if self.staged and not self.unlocked and self.interval <= self.floor and now >= self.hold_until:
+                if self.at_floor_since is None:
+                    self.at_floor_since = now
+                elif now - self.at_floor_since >= self.stage_after:
+                    self.unlocked, self.floor = True, max(self.final_floor, self.learned_floor)
+                    self._log(f"下限{self.stage_after//60}分問題なし → 下限を {self.floor:.2f}s に下げる")
+                    self._save()
+            if now >= self.hold_until and now - self.last_change >= self.up_every and self.interval > self.floor:
+                old = self.interval
+                self.interval = max(self.floor, self.interval * self.up_factor)
+                self.last_change = now
+                self._log(f"異常なし interval {old:.2f}->{self.interval:.2f}s")
+                self._save()
+
+    def block(self):
+        """本当にブロックされた。今の速度の半分より速い設定は、以後使わない。"""
+        with self.lock:
+            self.floor = max(self.floor, self.interval * 2)
+            self.learned_floor = self.floor
+            self.at_floor_since = None
+            self.max_interval = max(self.max_interval, self.floor)
+            self.interval = self.floor
+            self._log(f"ブロック検知: floor={self.floor:.2f}s に引き上げ")
+            self._save()
