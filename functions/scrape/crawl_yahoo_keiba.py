@@ -251,6 +251,23 @@ def main():
     signal.signal(signal.SIGINT, lambda *_: stop.update(flag=True))
     signal.signal(signal.SIGTERM, lambda *_: stop.update(flag=True))
 
+    # 起動時に /keiba/ を1件だけ試し、200になるまで待つ(サイトが不調の間に取得を始めて、ブロックと誤判定しないため)
+    up = False
+    for sec in [0] + COOLDOWNS:
+        t_end = time.monotonic() + sec
+        while time.monotonic() < t_end and not stop["flag"] and not STOP.exists():
+            time.sleep(5)
+        if stop["flag"] or STOP.exists():
+            break
+        st, *_ = fetch(f"https://{HOST}/keiba/", args.interval)
+        print(f"  起動時の試験取得 /keiba/ -> {st}  ({datetime.now():%H:%M:%S})", flush=True)
+        if st == 200:
+            up = True
+            break
+    if not up:
+        print("サイトが復旧しないため、今回は取得せずに終了", flush=True)
+        return
+
     def work(url):
         status, final, html, ctype = fetch(url, args.interval)
         rec = {"url": url, "status": status, "fetched_at": datetime.now().isoformat(timespec="seconds")}
