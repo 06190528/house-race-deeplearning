@@ -7,17 +7,20 @@ fetch_weather.py は HTML を保存せずに捨てていたため、precip の '
 パース: parse_weather_jma.py → data/weather_daily_jma_v2.json
 使い方: .venv/bin/python3 functions/scrape/fetch_weather_jma_raw.py [--dry]
   --dry : 取得対象の件数だけ表示する
-間隔1.5秒・逐次。403/429/503が3連続したら停止(再実行で続きから)。
+間隔は1.5秒から始め、AdaptiveRate(adaptive_rate.py)で自動調整(下限1.0秒。5xx・遅延の悪化で倍に)。逐次。403/429/503が3連続したら停止(再実行で続きから)。
 観測所は fetch_weather.py の VENUE_STATION から、次の3つを直した(元は気象庁に該当ページが無く、取得結果が空だった):
   02 函館: 函館(23, 47430)   10 小倉: 下関(81, 47762)=約20km   30 門別: 浦河(22, 47426)
 """
 import os, sys, json, time, glob, urllib.request, urllib.error, datetime
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from adaptive_rate import AdaptiveRate
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(HERE, "..", ".."))
 OUT = os.path.join(HERE, "weatherJmaRawHtmlData")
 os.makedirs(OUT, exist_ok=True)
 SLEEP = 1.5
+RATE = AdaptiveRate(os.path.join(OUT, "rate.json"), start=SLEEP, floor=1.0)
 
 # venue_code -> (prec_no, block_no)  (気象庁 daily_s1 = 気象官署)
 STATION = {
@@ -44,8 +47,17 @@ def fetch(prec, block, ym):
     url = (f"https://www.data.jma.go.jp/stats/etrn/view/daily_s1.php?prec_no={prec}&block_no={block}"
            f"&year={ym[:4]}&month={int(ym[4:])}&day=&view=")
     req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        return r.status, r.read()
+    t0 = time.monotonic()
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            st, body = r.status, r.read()
+    except urllib.error.HTTPError as e:
+        RATE.record(e.code, time.monotonic() - t0)
+        if e.code in (403, 429):
+            RATE.block()
+        raise
+    RATE.record(st, time.monotonic() - t0)
+    return st, body
 
 
 def main():
@@ -69,9 +81,9 @@ def main():
             print(f"HTTP {e.code}: {prec}_{block}_{ym}", flush=True)
             if bad >= 3:
                 print("停止(連続エラー)"); sys.exit(1)
-            time.sleep(SLEEP * 4); continue
+            time.sleep(RATE.get() * 4); continue
         except Exception as e:
-            print("ERR", prec, block, ym, e, flush=True); time.sleep(SLEEP * 4); continue
+            print("ERR", prec, block, ym, e, flush=True); time.sleep(RATE.get() * 4); continue
         bad = 0
         if b"daily_s1" not in body or body.count(b"<td") < 50:
             print("表が無い(保存しない):", prec, block, ym, len(body), flush=True)
@@ -80,7 +92,7 @@ def main():
             open(tmp, "wb").write(body); os.replace(tmp, p)
         if (i + 1) % 100 == 0:
             print(f"{i + 1}/{len(todo)}", flush=True)
-        time.sleep(SLEEP)
+        time.sleep(RATE.get())
     print("完了")
 
 

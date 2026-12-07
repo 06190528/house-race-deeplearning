@@ -11,7 +11,9 @@ netkeiba 馬ページ(無料部分)の生HTML取得スクリプト(段階1: 生H
   取得時刻は functions/scrape/netkeibaHorseRawHtmlData/<kind>/_manifest.jsonl に1行ずつ追記(fetched_at, status, bytes)
 
 仕様:
-  - 1リクエストごとに --delay 秒(既定2.5秒)あける。単一プロセス(並列なし)
+  - 1リクエストごとの間隔は --delay 秒(既定2.5秒)から始め、AdaptiveRate(adaptive_rate.py)で自動調整する
+    (異常がなければ少しずつ縮めて 下限1.0秒まで。5xx・遅延の悪化で倍に。400/403/429/503=ブロックで学んだ下限を保存)。
+    状態は <kind>/rate_<ids-fileの名前>.json(並列で複数プロセスを動かしても、プロセスごとに別ファイル)。単一プロセス内は並列なし
   - 既に保存済みの horse_id はスキップ(再開可能)
   - HTTP非200・ブロック疑い(429/403)が出たら即停止して記録
   - 失敗・空応答は保存しない
@@ -28,6 +30,7 @@ import sys
 import time
 import urllib.error
 import urllib.request
+from adaptive_rate import AdaptiveRate
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -67,12 +70,14 @@ def main():
     out_dir = ROOT / a.kind
     out_dir.mkdir(parents=True, exist_ok=True)
     manifest = out_dir / "_manifest.jsonl"
+    stem = Path(a.ids_file).stem if a.ids_file else "ids"
+    rate = AdaptiveRate(out_dir / f"rate_{stem}.json", start=a.delay, floor=min(1.0, a.delay))
     last = 0.0
     for hid in ids:
         path = out_dir / f"{hid}.html"
         if path.exists():
             continue
-        wait = a.delay - (time.monotonic() - last)
+        wait = rate.get() - (time.monotonic() - last)
         if last and wait > 0:
             time.sleep(wait)
         url = URLS[a.kind].format(id=hid)
@@ -85,11 +90,14 @@ def main():
             status, body = e.code, b""
         except Exception as e:  # 接続エラー
             status, body = -1, b""
+        lat = time.monotonic() - last
+        rate.record(status if status > 0 else 0, lat)
         rec = {"id": hid, "kind": a.kind, "status": status, "bytes": len(body),
                "fetched_at": datetime.now(JST).isoformat(timespec="seconds")}
         with open(manifest, "a", encoding="utf-8") as f:
             f.write(json.dumps(rec, ensure_ascii=False) + "\n")
-        if status in (403, 429):
+        if status in (400, 403, 429, 503):
+            rate.block()
             print(f"停止: HTTP {status} ({hid})", file=sys.stderr)
             break
         if status == 200 and body:
