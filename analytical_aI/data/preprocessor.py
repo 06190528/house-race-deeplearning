@@ -1,3 +1,4 @@
+import numpy as np
 import pandas as pd
 from pathlib import Path
 
@@ -95,6 +96,8 @@ FEATURE_COLS = [
     "horse_track_condition_win_rate",          # 追加（20260517）: 馬×馬場状態別勝率 ROI 96.21%→97.76%
     "horse_track_condition_win_rate_relative", # 追加（20260517）: 同上（相対）
     "horse_distance_win_rate_relative",        # 追加（20260517）: 馬×距離帯別勝率（相対）
+    "doy_sin",                                 # 追加（20261207）: 暦(年周期)。日付だけで決まる=リークなし。LL+0.0009〜0.0011(JRA別seed/holdout・NARで再現)。ROIの根拠は無い。memos/logs/20261207_1010_weather_recheck_final.md
+    "doy_cos",                                 # 追加（20261207）: 同上
 ]
 
 # ---------------------------------------------------------------------------
@@ -405,6 +408,11 @@ def preprocess_data(raw_data: list[dict]) -> tuple[pd.DataFrame, list[int]]:
 
     # 新規候補（20260920）: ドメイン知識由来（枠×コース形状バイアス）
     df = calculate_frame_course_bias(df)
+
+    # 暦(年周期)。日付(dayofyear)だけで決まり、結果や他馬に依存しない。20261207採用(月1列・既存season_sin/cosより効く)
+    _doy = df["date"].dt.dayofyear.values
+    df["doy_sin"] = np.sin(2 * np.pi * _doy / 365.25)
+    df["doy_cos"] = np.cos(2 * np.pi * _doy / 365.25)
 
     # 新規特徴量（combo search 20260522）
     df = calculate_season_features(df)
