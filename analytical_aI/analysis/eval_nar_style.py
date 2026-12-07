@@ -21,7 +21,11 @@ S2 = S1 + ["st_rivals_front", "st_ahead", "st_inter"]
 S3 = S1 + ["st_c1_band", "st_c1_band_diff", "st_band_n"]
 S3a = S1 + ["st_c1_band", "st_c1_band_diff"]   # 診断(後付け): 距離帯の経験数を除く
 S3n = ["st_band_n"]                            # 診断(後付け): 経験数だけ(脚質を含まない)
-BUNDLES = {"S1": S1, "S2": S2, "S3": S3, "S3a": S3a, "S3n": S3n}
+# 束K(事前登録 WORKLOG「自作脚質 改良v2」): 全過去走の、近さ×直近×縮約の重みつき平均
+K_HALF_DAYS, K_DIST_SCALE, K_TT_OTHER, K_VENUE_OTHER, K_SHRINK, K_PRIOR = 180.0, 400.0, 0.5, 0.7, 1.0, 0.5
+S1K = S1 + ["st_k_est", "st_k_w"]
+S1K_PL = S1 + ["pl_k_est", "pl_k_w"]   # 対照: S1Kの2列を、同じ日の馬の間で並べ替えたもの(情報なし)
+BUNDLES = {"S1": S1, "S2": S2, "S3": S3, "S3a": S3a, "S3n": S3n, "S1K": S1K, "S1K_PL": S1K_PL}
 
 def add_style(df):
     cp = df["corner_passing"]
@@ -55,6 +59,31 @@ def add_style(df):
     df["st_c1_band"] = (csb / cnb).where(cnb >= 1)
     df["st_c1_band_diff"] = df["st_c1_band"] - df["st_c1_exp"]
     df["st_band_n"] = cnb.where(band.notna())
+    return add_k(df, c1)
+
+def add_k(df, c1):
+    """st_k_est = (sum w*c1 + k*prior)/(sum w + k), w = 0.5^(日数/180) * exp(-|距離差|/400) * (同トラック種別1/他0.5) * (同場1/他0.7)。当該走より前の走だけ。st_k_w = sum w。"""
+    days = ((df["date"] - pd.Timestamp("2000-01-01")).dt.days).values.astype(float)
+    dist = pd.to_numeric(df["distance"], errors="coerce").values.astype(float)
+    tt = df["track_type"].astype(str).values; vc = df["race_id"].astype(str).str[4:6].values
+    cv = c1.values; est = np.full(len(df), np.nan); sw = np.full(len(df), np.nan)
+    for idx in df.groupby("horse_id", sort=False).indices.values():
+        if len(idx) < 2:
+            continue
+        idx = np.sort(idx)   # df は(date,race_id)順
+        for r in range(1, len(idx)):
+            j, t = idx[:r], idx[r]
+            ok = ~np.isnan(cv[j])
+            if not ok.any():
+                continue
+            j = j[ok]
+            w = 0.5 ** ((days[t] - days[j]) / K_HALF_DAYS) * np.exp(-np.nan_to_num(np.abs(dist[t] - dist[j]), nan=1e4) / K_DIST_SCALE)
+            w = w * np.where(tt[j] == tt[t], 1.0, K_TT_OTHER) * np.where(vc[j] == vc[t], 1.0, K_VENUE_OTHER)
+            est[t] = (w @ cv[j] + K_SHRINK * K_PRIOR) / (w.sum() + K_SHRINK); sw[t] = w.sum()
+    df["st_k_est"], df["st_k_w"] = est, sw
+    rng = np.random.default_rng(11)
+    for src, dst in (("st_k_est", "pl_k_est"), ("st_k_w", "pl_k_w")):
+        df[dst] = df.groupby("date")[src].transform(lambda x: rng.permutation(x.values))
     return df
 
 def main():
@@ -70,12 +99,12 @@ def main():
     base = [f for f in FEATURE_COLS if f in d.columns and f not in P.DROP and not f.startswith("doy_")]
     print(f"基準の特徴量数 {len(base)}(暦除く)", flush=True)
     print("欠損率(NAR行): " + ", ".join(f"{c}={d[c].isna().mean():.3f}" for c in S2 + S3[5:]), flush=True)
-    seeds = [a.seed0 + i for i in range(a.seeds)]; sfx = "" if a.seed0 == 100 else f"_s{a.seed0}"; rng = np.random.default_rng(7)
+    seeds = [a.seed0 + i for i in range(a.seeds)]; sfx = ("" if a.seed0 == 100 else f"_s{a.seed0}") + ("" if a.seeds == 5 else f"_n{a.seeds}"); rng = np.random.default_rng(7)
     out = os.path.join(root, "runs/nar_screen")
     b = []
     for i, (s0, e0) in enumerate(WINS):
         te = d[(d["date"] >= pd.Timestamp(s0)) & (d["date"] < pd.Timestamp(e0))]
-        fb = os.path.join(out, f"base_w{i}.pkl" if a.seed0 == 100 else f"style_base{sfx}_w{i}.pkl")
+        fb = os.path.join(out, f"base_w{i}.pkl" if sfx == "" else f"style_base{sfx}_w{i}.pkl")
         if not os.path.exists(fb):
             tr = d[d["date"] < pd.Timestamp(s0)]; P.fit_predict(tr, te, base, seeds, a.workers, "odds_pre").to_pickle(fb); print(f"  基準 窓{i} done", flush=True)
         bb = pd.read_pickle(fb); sb, st_ = set(bb["race_id"]), set(te["race_id"]); print(f"窓{i}: 基準{len(sb)} テスト{len(st_)} 基準外{len(sb-st_)} 欠け{len(st_-sb)}", flush=True)
