@@ -57,11 +57,16 @@ def main():
     df = add_ai(df)
     d = P.build(df, 0, False, True)
     base = [f for f in FEATURE_COLS if f in d.columns and f not in P.DROP]
-    # 関門: 各テスト窓で、T-0のレースのうちAIページがあるレースの割合 >= 90%
+    # 関門(事前登録 追記1): 各テスト窓で、「AIが対応する場」のT-0レースのうち、AIページがあるレースの割合 >= 90%
+    #   (AIが対応する場 = oddspark_ai.pkl で race_id が付いた行がある場コード。門別・南関東・ばんえいはAIページが無い=対象外)
+    ai_v = set(pd.read_pickle(os.path.join(root, "data/oddspark_ai.pkl")).dropna(subset=["race_id"])["race_id"].str[4:6])
+    d["ai_venue"] = d["race_id"].astype(str).str[4:6].isin(ai_v)
+    print("AIが対応する場:", sorted(ai_v), flush=True)
     bad = []
     for i, (s0, e0) in enumerate(WINS):
         te = d[(d["date"] >= pd.Timestamp(s0)) & (d["date"] < pd.Timestamp(e0))]
         tr = d[d["date"] < pd.Timestamp(s0)]
+        te, tr = te[te["ai_venue"]], tr[tr["ai_venue"]]
         r = te.groupby("race_id")["has_ai"].first()
         rt = tr[tr["date"] >= pd.Timestamp("2024-12-01")].groupby("race_id")["has_ai"].first()
         print(f"窓{i}[{s0},{e0}) テストT-0レース {len(r)} AIあり {int(r.sum())} ({r.mean():.3f}) / 学習のうち2024-12以降のT-0レース {len(rt)} AIあり {int(rt.sum())}", flush=True)
