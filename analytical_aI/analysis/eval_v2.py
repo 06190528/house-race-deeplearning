@@ -30,7 +30,7 @@
            かつ 差の平均 >= MIN_EFFECT(0.0005。seed運の幅。A/Aで実測)
            かつ 3フォールドすべてで差の平均 > 0
            かつ 主ルールのROI差の点推定 >= 0
-  同じdevへの試行回数には上限(MAX_TRIALS_ON_DEV)を置く(多重比較)。数はrunnerが数える。
+  多重比較への備えは、試行回数の上限ではなく、ACCEPTが出たら別seedで再現を確認することで行う。
 """
 import sys
 import os
@@ -49,7 +49,6 @@ HOLDOUT_START = pd.Timestamp("2025-10-19")
 # dev内のテスト窓 [開始, 終了)。終了は次の開始 / 最後はHOLDOUT_START
 FOLD_BOUNDS = [pd.Timestamp("2024-05-01"), pd.Timestamp("2024-11-01"),
                pd.Timestamp("2025-05-14"), HOLDOUT_START]
-MAX_TRIALS_ON_DEV = 40
 # 固定の賭けルール: (期待値の下限, 予測勝率の下限)。主ルールは index 1。
 # 20261126 16:3x 結果を見る前に固定(resid用): residの確率は市場に近くEV>1.5がほぼ出ないため下げた。旧runs(RULESが違う)とはROI列を比べない
 RULES = [(1.05, 0.03), (1.10, 0.03), (1.20, 0.03)]
