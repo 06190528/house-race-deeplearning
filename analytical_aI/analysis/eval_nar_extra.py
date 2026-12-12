@@ -29,7 +29,7 @@ def main():
     for c in a.cols: df[c] = m[c].values
     d = P.build(df, 0, False, True)
     base = [f for f in FEATURE_COLS if f in d.columns and f not in P.DROP] + (B1 if a.with_b1 else [])
-    base = list(dict.fromkeys(base))
+    base = [f for f in dict.fromkeys(base) if f not in a.cols]   # 20261212: 束Rが基準に入ったため、検定対象の列は基準から除く
     print("被覆(NAR行): " + ", ".join(f"{c}={d[c].notna().mean():.3f}" for c in a.cols), flush=True)
     seeds = [a.seed_base + i for i in range(a.seeds)]; rng = np.random.default_rng(7)
     out = os.path.join(root, a.out); os.makedirs(out, exist_ok=True)

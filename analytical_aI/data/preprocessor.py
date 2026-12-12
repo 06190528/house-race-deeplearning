@@ -2,6 +2,7 @@ import numpy as np
 import pandas as pd
 from pathlib import Path
 
+from analytical_aI.data.rating_features import add_rating_features
 from analytical_aI.data.feature_engineering import (
     calculate_jockey_win_rate,
     calculate_last3f_zscore,
@@ -98,6 +99,8 @@ FEATURE_COLS = [
     "horse_distance_win_rate_relative",        # 追加（20260517）: 馬×距離帯別勝率（相対）
     "doy_sin",                                 # 追加（20261207）: 暦(年周期)。日付だけで決まる=リークなし。LL+0.0009〜0.0011(JRA別seed/holdout・NARで再現)。ROIの根拠は無い。memos/logs/20261207_1010_weather_recheck_final.md
     "doy_cos",                                 # 追加（20261207）: 同上
+    # 追加（20261212）: 馬のレーティング(束R、相手関係調整)。LL+0.0054(JRA 3フォールド・seed2本)/+0.0082(NAR 4窓)、ホールド+0.0051。ROIの根拠は無い。memos/prereg_rating.md
+    "rt", "rt_rel", "rt_n", "rt_chg", "opp_ahead5", "opp_behind5", "opp_all5",
 ]
 
 # ---------------------------------------------------------------------------
@@ -459,6 +462,9 @@ def preprocess_data(raw_data: list[dict]) -> tuple[pd.DataFrame, list[int]]:
 
     # スピード指数（venue_code が必要なためここで計算）
     df = calculate_speed_index(df)
+
+    # 馬のレーティング(束R)。ばんえい・障害の除外後に計算(検証時と同じ行集合)。20261212採用。
+    df = add_rating_features(df)
 
     df["jockey_win_rate_relative"] = (
         df["jockey_win_rate"] - df.groupby("race_id")["jockey_win_rate"].transform("mean")

@@ -18,7 +18,7 @@ def _cache_key(data_path: str) -> str:
     h = hashlib.md5()
     # preprocessor.py と feature_engineering.py の両方をハッシュ
     # preprocessor.py にはばんえい・障害除外などの前処理フィルターが含まれる
-    for fname in ("preprocessor.py", "feature_engineering.py",):
+    for fname in ("preprocessor.py", "feature_engineering.py", "rating_features.py",):
         p = _THIS_DIR / fname
         if p.exists():
             h.update(p.read_bytes())
