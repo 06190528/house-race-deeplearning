@@ -21,7 +21,7 @@ def prep(df):
     return hid, pool, dist, band, starts, days
 
 
-def run(df, K0, N0, want_feat=True, tune_range=None):
+def run(df, K0, N0, want_feat=True, tune_range=None, resid_out=None, scale=None):
     hid, pool, dist, band, starts, days = prep(df)
     nh = hid.max() + 1
     t = pd.to_numeric(df["time"], errors="coerce").values; w = pd.to_numeric(df["weight_carried"], errors="coerce").values
@@ -70,7 +70,9 @@ def run(df, K0, N0, want_feat=True, tune_range=None):
             dt = t[ix] - t[ix].min(); dk = (dist[a] if np.isfinite(dist[a]) else 1600.0); dk = max(dk, 800.0) / 1000.0
             wm = np.nanmean(w[ix]) if np.isfinite(w[ix]).any() else 0.0
             adj = dt / dk - KG * np.where(np.isfinite(w[ix]), w[ix] - wm, 0.0)
+            if scale is not None: adj = adj / scale[a]              # 束R2用: レースごとの着差の広がり補正(既定はNone=従来どおり)
             y = -np.clip(np.nan_to_num(adj, nan=CAP), 0, CAP); yc = y - y.mean()
+            if resid_out is not None: resid_out[ix] = yc - e          # 束X用: 行ごとの超過成績(出力列には影響しない)
             pend.append((p, h, ix, yc - e, K0 / (1.0 + N[p, h] / N0), band[a], q))
         for p, h, ix, resid, K, bd, q in pend:
             R[p, h] += K * resid; N[p, h] += 1; last_delta[h] = K * resid
