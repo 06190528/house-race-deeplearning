@@ -36,7 +36,6 @@ fetch_live_odds_nar.py(NARのみ・再試行/二重起動防止なし)の後継�
 
 import argparse
 import datetime as dt
-import fcntl
 import html as htmllib
 import json
 import os
@@ -44,7 +43,39 @@ import re
 import sys
 import time
 
-import requests
+try:
+    import requests
+except ImportError:  # Windowsなど requests が無い環境: 標準ライブラリで代替(必要な部分だけ)
+    import urllib.request, urllib.error
+
+    class _Resp:
+        def __init__(self, status, raw, headers, url=""):
+            self.status_code = status; self.content = raw; self.url = url; self.headers = headers
+            m = re.search(r"charset=([\w-]+)", headers.get("Content-Type", "") or "")
+            self.encoding = m.group(1) if m else None
+        @property
+        def text(self):
+            return self.content.decode(self.encoding or "utf-8", errors="replace")
+        def json(self):
+            return json.loads(self.text)
+
+    class requests:  # noqa: N801
+        class RequestException(Exception):
+            pass
+
+        @staticmethod
+        def get(url, headers=None, timeout=45, params=None):
+            if params:
+                from urllib.parse import urlencode
+                url += ("&" if "?" in url else "?") + urlencode(params)
+            req = urllib.request.Request(url, headers=headers or {})
+            try:
+                with urllib.request.urlopen(req, timeout=timeout) as r:
+                    return _Resp(r.status, r.read(), r.headers, r.geturl())
+            except urllib.error.HTTPError as e:
+                return _Resp(e.code, e.read(), e.headers, url)
+            except Exception as e:  # URLError, timeout など
+                raise requests.RequestException(str(e))
 
 JST = dt.timezone(dt.timedelta(hours=9))
 HEADERS = {
@@ -299,9 +330,14 @@ def main():
     offsets = sorted({int(x) for x in args.offsets.split(",") if x.strip()}, reverse=True)
     os.makedirs(OUT_ROOT, exist_ok=True)
 
-    lock = open(os.path.join(OUT_ROOT, ".lock"), "w")
+    lock = open(os.path.join(OUT_ROOT, ".lock"), "a+")
     try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if os.name == "nt":
+            import msvcrt
+            lock.seek(0); msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         print("別の実行中。終了")
         return
