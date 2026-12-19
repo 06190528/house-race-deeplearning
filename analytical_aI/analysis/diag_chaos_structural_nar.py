@@ -23,9 +23,13 @@ for c in ["prev_time_diff", "prev_rank_ratio", "rank_trend_5", "horse_track_win_
 R = d.groupby("race_id").agg(**agg)
 if "rt" in d.columns:
     t = d.groupby("race_id").rt.apply(lambda s: np.sort(s.dropna().values)[::-1]); R["rt_max"] = t.map(lambda a: a[0] if len(a) else np.nan); R["rt_gap"] = t.map(lambda a: a[0] - a[1] if len(a) > 1 else np.nan)
+d["prank"] = d.groupby("race_id").odds_pre.rank(method="min"); d["fr"] = pd.to_numeric(d["rank"], errors="coerce")
+R["winpop"] = d[d.win].groupby("race_id").prank.first()
+R["top3pop"] = d[d.prank <= 3].groupby("race_id").fr.apply(lambda s: float((s <= 3).sum()))   # 人気上位3頭のうち3着以内に入った頭数
+R["spear"] = d.dropna(subset=["fr"]).groupby("race_id").apply(lambda g: g.prank.corr(g.fr, method="spearman") if len(g) > 2 else np.nan)
 w = d[d.win].groupby("race_id").p.first(); R["pw"] = w; fav = d.loc[d.groupby("race_id").p.idxmax()].set_index("race_id"); R["favwin"] = fav.win.astype(float); R["pfav"] = fav.p
 R = R.dropna(subset=["pw"]).copy(); R["lpw"] = np.log(R.pw); R["date"] = pd.to_datetime(R.date)
-feats = [c for c in R.columns if c not in ("date", "H", "pw", "favwin", "pfav", "lpw")]
+feats = [c for c in R.columns if c not in ("date", "H", "pw", "favwin", "pfav", "lpw", "winpop", "top3pop", "spear")]
 for c in ("track_type",): 
     if c in R.columns: R[c] = R[c].astype("category").cat.codes
 R["venue"] = R.venue.astype(str).astype("category").cat.codes
@@ -67,3 +71,5 @@ fo = d.loc[d.groupby("race_id").p.idxmax()].set_index("race_id")[["odds_pre", "w
 T = T.join(fo.rename(columns={"odds_pre": "fo", "win": "fw"}), on="race_id"); T["roi"] = T.fw.astype(float) * T.fo
 print("[参考] Gの3分位別 1番人気の単勝ROI(odds_pre, 確定払戻は未使用)")
 for q, g in T.groupby("Gq", observed=True): print(f"  {q}: ROI={g.roi.mean() * 100:.1f}% (SE {g.roi.std() / np.sqrt(len(g)) * 100:.1f})")
+
+T.to_pickle(os.path.join(root, "data/cache/chaos_structural_T.pkl"))   # 別スクリプト diag_chaos_structural_outcome_nar.py が読む
