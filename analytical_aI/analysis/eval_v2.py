@@ -155,9 +155,19 @@ def _fit_one(t, v, feats, seed, objective="lambdarank"):
     nt, nv = len(t), len(v)
     Yt = np.repeat(np.add.reduceat(yt, st), np.diff(np.r_[st, nt]))
 
+    Wt = None
+    if os.environ.get("EVAL_CHAOS_W"):   # 実験用: 混戦度(市場エントロピーの3分位、学習データの分位点)別の学習の重み "低,中,高"。未設定なら従来どおり
+        wl = [float(x) for x in os.environ["EVAL_CHAOS_W"].split(",")]
+        inv = 1.0 / t["odds"].values.astype(float); szt = np.diff(np.r_[st, nt])
+        pr = inv / np.repeat(np.add.reduceat(inv, st), szt)
+        Hr = np.add.reduceat(-(pr * np.log(np.clip(pr, 1e-12, None))), st)
+        c1, c2 = np.quantile(Hr, [1 / 3, 2 / 3])
+        Wt = np.repeat(np.where(Hr <= c1, wl[0], np.where(Hr <= c2, wl[1], wl[2])), szt)
+
     def fobj(y_true, y_pred):
         p = _softmax(y_pred, st, nt)
-        return p * Yt - yt, np.maximum(p * (1 - p) * Yt, 1e-6)
+        g, h = p * Yt - yt, np.maximum(p * (1 - p) * Yt, 1e-6)
+        return (g, h) if Wt is None else (g * Wt, h * Wt)
 
     def feval(y_true, y_pred):
         p = _softmax(y_pred, sv, nv)
