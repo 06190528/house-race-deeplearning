@@ -9,6 +9,11 @@ from analytical_aI.analysis import diag_multi_flow_nar as M
 from analytical_aI.analysis.diag_multi_flow_revalidate import build_base, CUT, root
 
 
+def build_base_only():
+    b = build_base(); b = b[b.race_id.str[4:6].astype(int) >= 30].copy()
+    b["q"] = ((1 / b.odds) / b.groupby("race_id").odds.transform(lambda s: (1 / s).sum())).clip(1e-6, 1); return b
+
+
 def build():
     b = build_base(); b = b[b.race_id.str[4:6].astype(int) >= 30].copy()
     ex = pd.read_pickle(os.path.join(root, "data/cache/extra_O.pkl")); ex["race_id"] = ex.race_id.astype(str)
