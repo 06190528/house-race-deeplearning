@@ -36,6 +36,9 @@ SLEEP_SEC  = 2.0   # サーバー負荷軽減
 
 
 def fetch_date_list() -> list[str]:
+    # DATES_FILE(1行1日 YYYY-MM-DD)があれば、その日だけを対象にする(fetch_keibaodds_gap.py が使う)
+    if os.environ.get("DATES_FILE"):
+        return sorted(set(open(os.environ["DATES_FILE"], encoding="utf-8").read().split()), reverse=True)
     # 手元の race_dates.json から NAR(場コード>10)の開催日を、新しい順に(2021-05〜)
     p = os.path.join(os.path.dirname(__file__), "..", "..", "data", "race_dates.json")
     rd = json.load(open(p))
@@ -115,12 +118,16 @@ def main():
             data = fetch_date(race_date)
             if data is None:
                 print(f"[{i:3d}/{len(dates)}] {race_date} データなし", flush=True)
+                if os.environ.get("DATES_FILE"):  # 再実行で同じ日を問い合わせないよう記録
+                    with open(os.path.join(OUTPUT_DIR, "_nodata.txt"), "a", encoding="utf-8") as f:
+                        f.write(race_date + "\n")
                 consecutive_err = 0
                 time.sleep(SLEEP_SEC)
                 continue
             races = data["nar_info"]["race_info"]  # 全ページ結合後
-            with open(out_path, "w", encoding="utf-8") as f:
+            with open(out_path + ".tmp", "w", encoding="utf-8") as f:
                 json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
+            os.replace(out_path + ".tmp", out_path)  # 途中で止まっても、書きかけを「取得済み」にしない
             print(f"[{i:3d}/{len(dates)}] {race_date} 保存 ({len(races)}レース)", flush=True)
             saved += 1
         except Exception as e:

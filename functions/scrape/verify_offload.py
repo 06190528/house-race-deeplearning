@@ -2,7 +2,7 @@
 
 使い方:
   Mac:     python3 verify_offload.py manifest <フォルダ名...> --out <dir>     → <dir>/<フォルダ名>.tsv.gz (相対パス, バイト, MD5)
-  Windows: python verify_offload.py check <tsv.gz...>                          → 一致/サイズ・内容違い/欠け の件数と、一致しないファイルの例
+  Windows: python verify_offload.py check <tsv.gz...>                          → 一致(ok)/改行コードだけ違う(eol)/サイズ・内容違い/欠け の件数と、一致しないファイルの例
 フォルダは functions/scrape 直下のもの。一致以外が1件でもあれば、そのファイルは消してはいけない。
 """
 import argparse, gzip, hashlib, os
@@ -31,7 +31,10 @@ def chk(r):
         n = os.path.getsize(p)
     except OSError:
         return "missing"
-    return "size" if n != int(r[1]) else ("ok" if md5(p) == r[2] else "content")
+    if n == int(r[1]):
+        return "ok" if md5(p) == r[2] else "content"
+    with open(p, "rb") as f:  # Windowsで保存すると改行がCRLFになる。LFに戻して同じなら中身は同じ
+        return "eol" if hashlib.md5(f.read().replace(b"\r\n", b"\n")).hexdigest() == r[2] else "size"
 
 
 with ThreadPoolExecutor(a.threads) as ex:
@@ -45,6 +48,6 @@ with ThreadPoolExecutor(a.threads) as ex:
         else:
             rows = [l.rstrip("\n").split("\t") for l in gzip.open(x, "rt", encoding="utf-8")]
             res = list(ex.map(chk, rows))
-            c = {k: res.count(k) for k in ("ok", "size", "content", "missing")}
-            gb = sum(int(r[1]) for r, s in zip(rows, res) if s == "ok") / 1e9
-            print(Path(x).name, c, f"一致 {gb:.2f}GB", [r[0] for r, s in zip(rows, res) if s != "ok"][:4], flush=True)
+            c = {k: res.count(k) for k in ("ok", "eol", "size", "content", "missing")}
+            gb = sum(int(r[1]) for r, s in zip(rows, res) if s in ("ok", "eol")) / 1e9
+            print(Path(x).name, c, f"一致 {gb:.2f}GB", [r[0] for r, s in zip(rows, res) if s not in ("ok", "eol")][:4], flush=True)
