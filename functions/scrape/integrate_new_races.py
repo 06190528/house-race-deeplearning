@@ -26,6 +26,7 @@ def load(p):
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--json-dir", required=True)
+    ap.add_argument("--raw-dir", default=RAW_NEW, help="生HTMLのフォルダ(既定 raceRawHtmlData_new。穴埋め分は raceRawHtmlData_new5)")
     ap.add_argument("--dry-run", action="store_true")
     a = ap.parse_args()
 
@@ -36,7 +37,7 @@ def main():
 
     dates, grades = {}, {}
     for i in ids:
-        c = open(os.path.join(RAW_NEW, i + ".html"), encoding="utf-8", errors="ignore").read()
+        c = open(os.path.join(a.raw_dir, i + ".html"), encoding="utf-8", errors="ignore").read()
         m = fw.DATE_RE.search(c[:3000])
         assert m, f"日付なし {i}"
         dates[i] = f"{m[1]}{int(m[2]):02d}{int(m[3]):02d}"

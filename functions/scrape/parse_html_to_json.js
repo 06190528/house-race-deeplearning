@@ -2,8 +2,9 @@ const fs = require("fs").promises;
 const path = require("path");
 const cheerio = require("cheerio");
 
-const RAW_DIR = path.join(__dirname, "raceRawHtmlData");
-const OUT_DIR = path.join(__dirname, "raceData");
+// 環境変数 RAW_DIR / OUT_DIR で入出力フォルダを変えられる(穴埋め分 raceRawHtmlData_new5 のパース用。未指定なら従来どおり)
+const RAW_DIR = process.env.RAW_DIR ? path.resolve(process.env.RAW_DIR) : path.join(__dirname, "raceRawHtmlData");
+const OUT_DIR = process.env.OUT_DIR ? path.resolve(process.env.OUT_DIR) : path.join(__dirname, "raceData");
 
 // ---------------------------------------------------------------------------
 // ユーティリティ
@@ -257,7 +258,9 @@ const CONCURRENCY = 200;
 const main = async () => {
   await fs.mkdir(OUT_DIR, { recursive: true });
 
-  const files = (await fs.readdir(RAW_DIR)).filter((f) => f.endsWith(".html")).sort();
+  // SHARD="i/n" で分担を分けて並列に動かせる(未指定なら全件)
+  const [shard, shards] = (process.env.SHARD || "0/1").split("/").map(Number);
+  const files = (await fs.readdir(RAW_DIR)).filter((f) => f.endsWith(".html")).sort().filter((_, i) => i % shards === shard);
   console.log(`📂 ${files.length} ファイルを処理します (${CONCURRENCY} 並列)\n`);
 
   let ok = 0, skipped = 0, errors = 0;
