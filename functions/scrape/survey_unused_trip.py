@@ -11,6 +11,7 @@ from collections import Counter, defaultdict
 
 NAR = {"30", "35", "36", "42", "43", "44", "45", "46", "47", "48", "50", "51", "54", "55"}
 c = defaultdict(Counter)
+v_ = defaultdict(Counter)  # (場コード, 2026-04の前後)
 last = {}
 D = sys.argv[1] if len(sys.argv) > 1 else "functions/scrape/raceData"
 ids = [e.name[:-5] for e in os.scandir(D) if e.name.endswith(".json") and e.name[4:6] in NAR]
@@ -22,6 +23,13 @@ for rid in sorted(ids, key=lambda r: (r[:4], r[6:10], r)):  # 年・MMDD順
     cp = d["race_info"].get("corner_positions") or {}
     s = [v for v in cp.values() if v]
     x["races"] += 1
+    groups = [g.split(",") for t in s for g in re.findall(r"\(([\d,]+)\)", t)]
+    z = v_[(rid[4:6], "new" if (y, rid[6:10]) >= ("2026", "0401") else "old")]
+    z["races"] += 1
+    z["paren"] += bool(groups)
+    z["groups"] += len(groups)
+    z["members"] += sum(len(g) for g in groups)
+    z["slots"] += len(s) * len(d["horses"])
     x["has"] += bool(s)
     x["paren"] += any("(" in v for v in s)
     x["gap"] += any("-" in v or "=" in v for v in s)
@@ -42,3 +50,6 @@ for y, x in sorted(c.items()):
     n = x["races"]
     print(y, n, *(round(100 * x[k] / n) for k in ("has", "paren", "gap")),
           round(100 * x["asc"] / max(1, x["pairs"]), 1), round(100 * x["prev_has"] / x["rows"]))
+print("venue period races paren% 括弧内の馬の割合% 括弧の平均頭数")
+for (v, p), z in sorted(v_.items()):
+    print(v, p, z["races"], round(100 * z["paren"] / z["races"]), round(100 * z["members"] / max(1, z["slots"])), round(z["members"] / max(1, z["groups"]), 2))
