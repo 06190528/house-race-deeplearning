@@ -10,7 +10,7 @@ root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 sys.path.insert(0, root)
 from analytical_aI.analysis import eval_v2 as E
 from analytical_aI.analysis import eval_v2_preclose as P
-from analytical_aI.analysis.eval_nar_screen import WINS, winner_logp
+from analytical_aI.analysis.eval_nar_screen import WINS_OLD as WINS, winner_logp
 from analytical_aI.analysis.weather_recheck import DCOLS, HCOLS, extra_path
 
 BUNDLES = {"WD_v2": ("weather_dv2", DCOLS), "WH": ("weather_hourly", HCOLS),

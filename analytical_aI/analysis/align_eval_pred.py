@@ -5,7 +5,7 @@ import sys, numpy as np, pandas as pd
 R="/Users/kitano/pj/house-race-deeplearning"; sys.path.insert(0,R)
 from analytical_aI.analysis import eval_v2 as E
 from analytical_aI.analysis import eval_v2_preclose as P
-from analytical_aI.analysis.eval_nar_screen import WINS
+from analytical_aI.analysis.eval_nar_screen import WINS_OLD as WINS
 from analytical_aI.data.loader import load_and_preprocess_data
 from analytical_aI.config.index import DATA_PATH
 df,_=load_and_preprocess_data(str(DATA_PATH)); df=df.sort_values(["date","race_id"],kind="stable").reset_index(drop=True)

@@ -10,7 +10,7 @@ root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 sys.path.insert(0, root)
 from analytical_aI.analysis import eval_v2 as E
 from analytical_aI.analysis import eval_v2_preclose as P
-from analytical_aI.analysis.eval_nar_screen import WINS, winner_logp
+from analytical_aI.analysis.eval_nar_screen import WINS_OLD as WINS, winner_logp
 from analytical_aI.analysis.eval_nar_extra import B1
 O_COLS = ["o_d30", "o_d30_rel", "o_d10", "o_d10_rel", "o_d5", "o_d5_rel"]
 CH = ["ch_H", "ch_fav", "ch_gap"]

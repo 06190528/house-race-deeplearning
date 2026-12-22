@@ -9,7 +9,7 @@ root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 sys.path.insert(0, root)
 from analytical_aI.analysis import eval_v2 as E
 from analytical_aI.analysis import eval_v2_preclose as P
-from analytical_aI.analysis.eval_nar_screen import WINS, winner_logp
+from analytical_aI.analysis.eval_nar_screen import WINS, check_window, winner_logp
 B1 = ["days_since_last_race", "days_since_last_race_relative", "prev_speed_index_expanding", "prev_speed_index_expanding_relative",
       "class_uplift", "horse_quality_win_rate", "horse_avg_race_level", "horse_quality_win_rate_relative", "jockey_changed", "jockey_change_upgrade"]
 
@@ -41,6 +41,7 @@ def main():
         if not os.path.exists(fb): bb.to_pickle(fb)
         cc = pd.read_pickle(fc) if os.path.exists(fc) else P.fit_predict(tr, te, base + a.cols, seeds, a.workers, "odds_pre")
         if not os.path.exists(fc): cc.to_pickle(fc)
+        check_window(bb, s0, e0, fb); check_window(cc, s0, e0, fc)
         b.append(bb); c.append(cc); print(f"  窓{i} done (train {len(tr)}, test {len(te)})", flush=True)
     diffs, per = [], []
     for rb, rc in zip(b, c):

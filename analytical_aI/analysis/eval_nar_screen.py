@@ -1,8 +1,8 @@
 """NAR T-0(最後のclock)オッズ土台で、特徴量グループを1つずつ足して、基準Pとの純貢献を4窓WFで判定する。
 使い方: nohup .venv/bin/python3 -m analytical_aI.analysis.eval_nar_screen [--groups G1,G2 ...] [--seeds 5] > logs/nohup_nar_screen.out 2>&1 &
-  基準P=FEATURE_COLS(avg_odds,popularity_change除く)+T-0土台。各窓の基準予測は runs/nar_screen/base_w{i}.pkl にキャッシュ。
+  基準P=FEATURE_COLS(avg_odds,popularity_change除く)+T-0土台。各窓の基準予測は runs/nar_screen_v2/base_w{i}.pkl にキャッシュ。
   判定(事前登録): プール(4窓)の「候補−基準」勝ち馬log p差の平均>=+0.0005 かつ99%CI下限>0 かつ4窓中3窓以上で正。
-  結果は runs/nar_screen/result_<group>.json と標準出力。
+  結果は runs/nar_screen_v2/result_<group>.json と標準出力。
 """
 import argparse, json, os, sys
 import numpy as np, pandas as pd
@@ -26,7 +26,16 @@ GROUPS = {
  "G12_wtrend": ["horse_weight_trend", "horse_weight_trend_3m"],
 }
 GROUPS["B1_bundle"] = GROUPS["G3_rest"] + GROUPS["G6_speed"] + GROUPS["G8_class"] + GROUPS["G11_jockey_chg"]   # ACCEPTした4グループの束
-WINS = [("2024-05-01", "2024-11-01"), ("2024-11-01", "2025-05-14"), ("2025-05-14", "2025-10-19"), ("2025-10-19", "2100-01-01")]
+# 20261223 統合後の窓(memos/WORKLOG.md)。選定用4窓だけで採否を決める。HOLDOUT_WIN は採用分をまとめて1回だけ見る最終確認用で、2026-12-13以降は前向き専用
+WINS = [("2023-11-01", "2024-05-01"), ("2024-05-01", "2024-11-01"), ("2024-11-01", "2025-05-14"), ("2025-05-14", "2025-10-19")]
+HOLDOUT_WIN = ("2025-10-19", "2026-12-13")
+WINS_OLD = [("2024-05-01", "2024-11-01"), ("2024-11-01", "2025-05-14"), ("2025-05-14", "2025-10-19"), ("2025-10-19", "2100-01-01")]   # 統合前の runs/ を読むスクリプト用
+
+
+def check_window(pred, s0, e0, path):
+    """保存済みの予測が、いまの窓のものか確かめる(古い窓の結果を黙って再利用しない)。"""
+    lo, hi = pred["date"].min(), pred["date"].max(); s, e = pd.Timestamp(s0), pd.Timestamp(e0)
+    assert s <= lo and hi < e and (lo - s).days <= 31 and (e - hi).days <= 31, f"{path}: 期間 {lo:%Y-%m-%d}〜{hi:%Y-%m-%d} が窓 {s0}〜{e0} と違う。保存先を新しくする"
 
 def winner_logp(r):
     w = r[r.win].drop_duplicates("race_id").set_index("race_id")
@@ -43,12 +52,12 @@ def main():
     d = P.build(df, 0, False, True)
     base = [f for f in FEATURE_COLS if f in d.columns and f not in P.DROP]
     seeds = [100 + i for i in range(a.seeds)]; rng = np.random.default_rng(7)
-    out = os.path.join(root, "runs/nar_screen"); os.makedirs(out, exist_ok=True)
+    out = os.path.join(root, "runs/nar_screen_v2"); os.makedirs(out, exist_ok=True)
     def run(feats, tag):
         res = []
         for i, (s0, e0) in enumerate(WINS):
             f = os.path.join(out, f"{tag}_w{i}.pkl")
-            if os.path.exists(f): res.append(pd.read_pickle(f)); continue
+            if os.path.exists(f): r = pd.read_pickle(f); check_window(r, s0, e0, f); res.append(r); continue
             tr = d[d["date"] < pd.Timestamp(s0)]; te = d[(d["date"] >= pd.Timestamp(s0)) & (d["date"] < pd.Timestamp(e0))]
             r = P.fit_predict(tr, te, feats, seeds, a.workers, "odds_pre"); r.to_pickle(f); res.append(r)
             print(f"  [{tag}] 窓{i} done", flush=True)

@@ -6,7 +6,7 @@ import os, sys
 import numpy as np, pandas as pd
 root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..')); sys.path.insert(0, root)
 from analytical_aI.analysis import eval_v2_preclose as P
-from analytical_aI.analysis.eval_nar_screen import WINS
+from analytical_aI.analysis.eval_nar_screen import WINS_OLD as WINS
 import lightgbm as lgb
 from analytical_aI.data.loader import load_and_preprocess_data
 from analytical_aI.config.index import DATA_PATH

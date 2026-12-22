@@ -10,7 +10,7 @@ root = os.path.abspath(os.path.join(os.path.dirname(__file__), '..', '..'))
 sys.path.insert(0, root)
 from analytical_aI.analysis import eval_v2 as E
 from analytical_aI.analysis import eval_v2_preclose as P
-from analytical_aI.analysis.eval_nar_screen import WINS, winner_logp
+from analytical_aI.analysis.eval_nar_screen import WINS_OLD as WINS, winner_logp
 
 CLS = ["race_grade", "class_uplift", "horse_avg_race_level", "horse_quality_win_rate"]
 DIST = ["jd_win", "jd_win_rel", "td_win", "td_win_rel"]
