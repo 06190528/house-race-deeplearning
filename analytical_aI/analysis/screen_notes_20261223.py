@@ -2,6 +2,8 @@
 使い方(Mac。約2分): .venv/bin/python3 -m analytical_aI.analysis.screen_notes_20261223
 入力: functions/scrape/raceData, data/race_dates.json, data/race_dates_new5.json(穴埋め分の日付),
       data/oikiri_eval.pkl, data/kb_kyuyou.jsonl.gz, data/kgj_scratch.jsonl.gz
+作り方: race_dates_new5.json は Windows の prep_new5/meta.json の写し。kb_kyuyou は parse_keibabook_kyuyou.py、
+      kgj_scratch は Windows の work_survey/extra_counts.py の出力(Windows の work_survey/)。
 """
 import bisect, collections, gzip, json, os, re
 from multiprocessing import Pool
