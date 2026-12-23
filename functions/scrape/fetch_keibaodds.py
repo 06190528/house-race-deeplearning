@@ -33,6 +33,9 @@ SLEEP_SEC  = 2.0   # サーバー負荷軽減
 
 
 def fetch_date_list() -> list[str]:
+    # DATES_FILE(1行1日 YYYY-MM-DD)があれば、その日だけを対象にする。不足日の取り直し用。20261223に、不足60日のうち試した7日は、取得元に race_info が無かった
+    if os.environ.get("DATES_FILE"):
+        return sorted(set(open(os.environ["DATES_FILE"], encoding="utf-8").read().split()), reverse=True)
     # date_limit は上限があり(2026-12時点で300まで。365以上は400 "Invalid filter")、
     # 古い日付は、旧取得の生JSONのファイル名から補う(race_date指定なら古い日も取れる)
     resp = requests.get(BASE_URL, headers=HEADERS, params={
