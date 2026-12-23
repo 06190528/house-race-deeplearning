@@ -11,7 +11,7 @@ K0, N0, GAM = 0.8, 10.0, 0.12
 NEED = ["race_id", "horse_id", "horse_number", "date", "rank", "time", "distance", "track_type", "weight_carried", "age"]
 
 
-def run(df, K0=K0, N0=N0, gam=GAM):
+def run(df, K0=K0, N0=N0, gam=GAM, kmin=0.0):
     hid, pool, dist, _, starts, days = prep(df); nh = hid.max() + 1
     t, w, rk, age = [pd.to_numeric(df[c], errors="coerce").values.astype(float) for c in ("time", "weight_carried", "rank", "age")]
     drift = gam * np.clip(4.5 - np.nan_to_num(age, nan=4.5), -3, 1.5)
@@ -43,7 +43,7 @@ def run(df, K0=K0, N0=N0, gam=GAM):
                     if pb: out["opp_behind5"][a + k] = np.mean(pb)
             dt = t[s] - t[s].min(); dk = max(dist[a] if np.isfinite(dist[a]) else 1600.0, 800.0) / 1000.0
             wm = np.nanmean(w[s]) if np.isfinite(w[s]).any() else 0.0; adj = dt / dk - KG * np.where(np.isfinite(w[s]), w[s] - wm, 0.0)
-            y = -np.clip(np.nan_to_num(adj, nan=CAP), 0, CAP); pend.append((p, h, dr, y - y.mean() - e, K0 / (1.0 + N[p, h] / N0), q))
+            y = -np.clip(np.nan_to_num(adj, nan=CAP), 0, CAP); pend.append((p, h, dr, y - y.mean() - e, np.maximum(kmin, K0 / (1.0 + N[p, h] / N0)), q))
         for p, h, dr, resid, K, q in pend:
             R[p, h] += dr + K * resid; N[p, h] += 1; last_delta[h] = K * resid; last_day[h] = days[starts[q]]
             for hh in h: hist[hh].append(q)
