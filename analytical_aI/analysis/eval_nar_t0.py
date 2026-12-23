@@ -3,7 +3,7 @@
 使い方:
   1) 表を作る(Mac。前処理キャッシュ・時系列オッズ・extra_O を変えたら作り直す): .venv/bin/python3 -m analytical_aI.analysis.eval_nar_t0 build
   2) 比べる(Windowsでも可。必要なのは表と extra_<名>.pkl だけ):
-     python -m analytical_aI.analysis.eval_nar_t0 compare --base P+R+B1+O --cand P+R+B1+O+PW:pw_gap,pw_d10 [--seed-base 100] [--workers 5] [--cand-hp <JSON>]
+     python -m analytical_aI.analysis.eval_nar_t0 compare --base P+R+B1+O --cand P+R+B1+O+PW:pw_gap,pw_d10 [--seed-base 100] [--workers 5] [--hp <JSON>] [--cand-hp <JSON>]
   組: P=FEATURE_COLSから束R・DROPを除いたもの / R=レーティング7列 / B1=10列 / O=発走前オッズの動き6列 / <名>:<列,列>=data/cache/extra_<名>.pkl の列(モデル内の名前は <名>__<列>)
   同じ基準を使う compare は同時に走らせない(同じファイルを二重に作るため)
 出力: runs/nar_t0/<表のID>/s<seed>x<本数>/<特徴量の組のハッシュ>_w<i>.pkl(同じ組・seedの予測は再利用)と、compare_<..>.json。
@@ -79,26 +79,38 @@ def predict(d, feats, meta, a, hp=""):
     return h, res
 
 
+def vs_market(rs):
+    """市場(T-0の単勝オッズ)との勝ち馬log pの差。窓別の平均と、4窓プールの99%CI。"""
+    z = [(winner_logp(r) - np.log(r[r.win].drop_duplicates("race_id").set_index("race_id").pk_used)).dropna().values for r in rs]
+    x = np.concatenate(z); bs = E._boot_means(x, np.random.default_rng(11))
+    return [round(float(v.mean()), 5) for v in z], f"プール {x.mean():+.5f} 99%CI[{np.quantile(bs, .005):+.5f},{np.quantile(bs, .995):+.5f}]"
+
+
 def compare(a):
     meta = json.load(open(META)); d = pd.read_pickle(TABLE); assert len(d) == meta["rows"]
     fb, fc = feats_of(a.base, meta, d), feats_of(a.cand, meta, d)
     add = [c for c in fc if c not in fb]; print("追加", add, "外す", [c for c in fb if c not in fc]); print("被覆", d[add].notna().mean().round(3).to_dict(), flush=True)
-    hb, b = predict(d, fb, meta, a); hc, c = predict(d, fc, meta, a, a.cand_hp); rng = np.random.default_rng(7)
+    hb, b = predict(d, fb, meta, a, a.hp); hc, c = predict(d, fc, meta, a, a.cand_hp or a.hp); rng = np.random.default_rng(7)
     for nm, rs in (("基準", b), ("候補", c)):
-        print(nm, "市場(T-0)との差", [round(float((winner_logp(r) - np.log(r[r.win].drop_duplicates("race_id").set_index("race_id").pk_used)).mean()), 5) for r in rs])
+        print(nm, "市場(T-0)との差", *vs_market(rs))
     diffs = []
     for rb, rc in zip(b, c):
         x, y = winner_logp(rb), winner_logp(rc); assert x.index.equals(y.index); diffs.append((y - x).values)
     per = [float(x.mean()) for x in diffs]; z = np.concatenate(diffs); bs = E._boot_means(z, rng)
     m, lo, hi = float(z.mean()), float(np.quantile(bs, .005)), float(np.quantile(bs, .995)); ok = m >= 0.0005 and lo > 0 and sum(p > 0 for p in per) >= 3
-    print(f"{a.base} → {a.cand} {a.cand_hp} seed{a.seed_base}\n  プール差 {m:+.5f} SE {z.std()/len(z)**.5:.5f} 99%CI[{lo:+.5f},{hi:+.5f}] 窓別 {[round(p, 5) for p in per]} n={len(z)} 判定 {'ACCEPT' if ok else 'REJECT'}", flush=True)
+    print(f"{a.base} → {a.cand} {a.hp} {a.cand_hp} seed{a.seed_base}\n  プール差 {m:+.5f} SE {z.std()/len(z)**.5:.5f} 99%CI[{lo:+.5f},{hi:+.5f}] 窓別 {[round(p, 5) for p in per]} n={len(z)} 判定 {'ACCEPT' if ok else 'REJECT'}", flush=True)
     json.dump({**vars(a), "table": meta["id"], "mean": m, "lo": lo, "hi": hi, "per_window": per, "n": len(z), "accept": bool(ok)},
               open(os.path.join(root, "runs/nar_t0", meta["id"], f"s{a.seed_base}x{a.seeds}", f"compare_{hb}_{hc}.json"), "w"), ensure_ascii=False)
 
 
-if __name__ == "__main__":
+def main():
     ap = argparse.ArgumentParser(); s = ap.add_subparsers(dest="cmd", required=True); s.add_parser("build"); q = s.add_parser("compare")
     q.add_argument("--base", required=True); q.add_argument("--cand", required=True); q.add_argument("--seeds", type=int, default=5)
     q.add_argument("--seed-base", type=int, default=100); q.add_argument("--workers", type=int, default=5)
+    q.add_argument("--hp", default="", help="基準と候補の両方に使うHP")
     q.add_argument("--cand-hp", default="", help='候補側だけのHP 例: {"num_leaves":15}'); a = ap.parse_args()
     build() if a.cmd == "build" else compare(a)
+
+
+if __name__ == "__main__":
+    main()
