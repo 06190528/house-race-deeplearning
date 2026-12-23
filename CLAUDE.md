@@ -141,6 +141,16 @@ grep -v "Warning\|is set\|will be ignored\|Current value" logs/nohup_XXX.out | t
 
 ---
 
+## データの置き場所（Macを圧迫しない。20261223〜）
+
+- **重いデータの正本は Windows（kenkyu-server）**。Macに置くのは、コード・memos・models・数MBまでの結果だけ
+- 新しい取得（スクレイピング）は **Windowsでだけ動かす**。Macで同じ取得を並行して走らせない
+- 前処理・特徴量の表・学習もWindowsで行い、Macへはログと要約だけ持ってくる。Macに一時的に取り寄せた50MB超のファイルは、使い終わったら消す（Windowsに同じMD5の控えがあるものだけ）
+- Macの古いデータをWindowsへ移す: `python3 functions/scrape/offload_archive.py send <フォルダ>`（圧縮1ファイルで保管し、全ファイルのMD5を照合。同名の別ファイルを上書きしない）。消す直前に `same` で変化が無いことを確認し、**消すのはユーザーの了承後**。戻し方は同スクリプトの先頭
+- 保管先の一覧は `OFFLOAD.md` と `logs/offload_archive.tsv`
+
+---
+
 ## 除外済みデータ
 
 - **ばんえい競馬**: `venue_code == "65"`（帯広、ドラフト競技で別物）
