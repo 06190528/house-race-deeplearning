@@ -143,6 +143,8 @@ grep -v "Warning\|is set\|will be ignored\|Current value" logs/nohup_XXX.out | t
 
 ## データの置き場所（Macを圧迫しない。20261223〜）
 
+- **ユーザーの意向（20261223）**: このプロジェクトは重すぎるので、Macのストレージを圧迫させない。**基本的に何でもWindowsへ送る**。Windows側の容量は自由に使ってよい（ただし `mac-storage` の中だけ。空き容量は確認する）
+- **Macでの取得はやめ、Windowsだけにした（20261223）**。Macの `yahoo-keiba-watch` と `keibabook-watch` は停止済みで、再登録しない
 - **重いデータの正本は Windows（kenkyu-server）**。Macに置くのは、コード・memos・models・数MBまでの結果だけ
 - 新しい取得（スクレイピング）は **Windowsでだけ動かす**。Macで同じ取得を並行して走らせない
 - 前処理・特徴量の表・学習もWindowsで行い、Macへはログと要約だけ持ってくる。Macに一時的に取り寄せた50MB超のファイルは、使い終わったら消す（Windowsに同じMD5の控えがあるものだけ）
