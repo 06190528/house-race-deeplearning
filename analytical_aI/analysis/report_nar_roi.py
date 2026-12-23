@@ -1,6 +1,7 @@
 """eval_nar_t0 の保存済み予測(選定用4窓)から、単勝の的中率・回収率を出す(記述用。採否には使わない。最終確認用の期間は含まない)。
 使い方: python -m analytical_aI.analysis.report_nar_roi --pred 基準=b8ba4abe02 combo5=505465dbd1 [--seeds 100 200]
   runs/nar_t0/<表のID>/s<seed>x5/<ハッシュ>_w*.pkl を読む。購入判断は発走1〜2分前のオッズ、払戻は確定オッズ、1点100円。95%CIはレース単位のブートストラップ。
+注意: 競走中止の馬が表に無いため、回収率は高めに出る(EV≥1.1で約3pt)。補正は roi_dnf_adjust.py。
 """
 import argparse, json, os
 import numpy as np, pandas as pd
