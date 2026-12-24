@@ -1,6 +1,7 @@
 """没の特徴量をまとめて測るための列を作る(Windowsの work_dnf)。登録 memos/prereg_bundle_all.md
 使い方: ..\\.venv-win\\Scripts\\python.exe -m analytical_aI.analysis.build_bundle_extras
-前提: build_dnf_tables 済み。data/weather_hourly.json・data/keibagojp_rider.csv.gz。
+前提: build_dnf_tables 済み。distcond は通常の前処理を呼び preprocessed.pkl を上書きしうるので作らない。
+data/weather_hourly.json・data/keibagojp_rider.csv.gz。
 出力: data/cache/extra_OLD.pkl(前処理にあって基準に無い列)と各束の extra_*.pkl、data/cache/bundle_cols.json({"A":{束名:[列]}, "B":…, "A2":…, "B2":…})。基準の extra_M/A/T2 は作り直さず戻す。
 """
 import json, os, shutil, subprocess, sys, time
@@ -11,8 +12,8 @@ from analytical_aI.analysis.eval_nar_extra import B1
 C = "data/cache"; KEY = ["race_id", "horse_number"]
 DROP = set("""rank time margin corner_passing last_3f prize race_first_3f race_last_3f speed_index race_pace_zscore race_last3f_zscore odds popularity avg_odds popularity_change popularity_change_ratio
 omega_score omega_mark omega_score_relative omega_score_rank dnf label date race_id horse_id horse_name jockey_id trainer_id owner_id""".split())
-MODS = ["dmcpa", "lkwhg", "rating", "effect", "trend", "speed", "jt", "q", "x", "y", "z", "rj", "pw", "distcond"]
-FILES = ["D", "C", "P", "L", "K", "W", "H", "G", "rating", "effect", "trend", "speed", "J", "Q", "X", "Y", "Z", "RJ", "PW", "distcond", "HH"]
+MODS = ["dmcpa", "lkwhg", "rating", "effect", "trend", "speed", "jt", "q", "x", "y", "z", "rj", "pw"]
+FILES = ["D", "C", "P", "L", "K", "W", "H", "G", "rating", "effect", "trend", "speed", "J", "Q", "X", "Y", "Z", "RJ", "PW", "HH"]
 # 先読み(check_leak_old、20261224): 当日の結果を入れ替える/先のデータを足すと値が変わる列。測る列から外す
 LEAK = set("""jockey_track_win_rate jockey_trainer_win_rate jockey_venue_win_rate jockey_venue_win_rate_relative trainer_track_condition_win_rate trainer_track_condition_win_rate_relative
 jockey_recent_win_rate jockey_recent_win_rate_relative sire_track_type_win_rate sire_track_type_win_rate_relative frame_track_win_rate frame_track_win_rate_relative frame_course_win_rate
