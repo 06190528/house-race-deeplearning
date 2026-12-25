@@ -29,7 +29,9 @@ if os.environ.get("BR_CUT"): assert d.date.max() < pd.Timestamp(os.environ["BR_C
 gh = pd.Index(hu).get_indexer(tg.horse_id.astype(str)); ju = pd.factorize(d.jockey_id.astype(str))[1]; gj = pd.Index(ju).get_indexer(tg.jockey_id.astype(str)); print("評価行の馬の欠け", (gh < 0).sum(), "騎手の欠け", (tg.jockey_id.isna()).sum(), "行", len(y), "馬", nh, "騎手", nj, flush=True)
 gday = D.date.astype("datetime64[D]").astype(int); days = np.unique(gday); th = np.zeros(nh); ph = np.zeros(nj); O = np.full((len(gday), 3), np.nan, "float32"); t0 = time.time(); cut = int(hl * 3.5)
 for q, T in enumerate(days):
-    a, b = np.searchsorted(day, T - cut), np.searchsorted(day, T); H, J, r = h[a:b], j[a:b], race[a:b] - race[a]; w = w0[a:b] * .5 ** ((T - day[a:b]) / hl); c = np.bincount(r).astype(float); Y = y[a:b]; nr = len(c)
+    a, b = np.searchsorted(day, T - cut), np.searchsorted(day, T)
+    if a == b: continue   # 学べる過去が無い日
+    H, J, r = h[a:b], j[a:b], race[a:b] - race[a]; w = w0[a:b] * .5 ** ((T - day[a:b]) / hl); c = np.bincount(r).astype(float); Y = y[a:b]; nr = len(c)
     def A(u, v):
         s = u[H] + v[J]; s -= (np.bincount(r, s, nr) / c)[r]; s *= w; return np.bincount(H, s, nh) + lh * u, np.bincount(J, s, nj) + lj * v
     dh, dj = np.bincount(H, w, nh), np.bincount(J, w, nj); Mh, Mj = dh * .9 + lh, dj + lj; bh, bj = np.bincount(H, w * Y, nh), np.bincount(J, w * Y, nj)
