@@ -68,7 +68,7 @@ def go(D, name, i, seeds, kw):
     Xv = matrix(D, v, kw); dv = lgb.Dataset(Xv, D.y[v], init_score=D.lpk[v], reference=dt, categorical_feature=cats, params=prm).construct(); Xe = matrix(D, te, kw)
     g, _ = objective(D, t, kw); _, ev = objective(D, v, {k: x for k, x in kw.items() if k != "half"}); best = {}; fv = {}; fe = {}
     for s in seeds:
-        m = lgb.train(dict(prm, seed=s, objective=lambda p, d: g(p)), dt, 1000, [dv], feval=lambda p, d: ev(p), callbacks=[lgb.early_stopping(50, verbose=False)]); best[s] = m.best_iteration; fv[s] = m.predict(Xv, num_iteration=best[s]); fe[s] = m.predict(Xe, num_iteration=best[s])
+        m = lgb.train(dict(prm, seed=s, objective=lambda p, d: g(p)), dt, int(kw.get("rounds", 1000)), [dv], feval=lambda p, d: ev(p), callbacks=[lgb.early_stopping(50, verbose=False)]); best[s] = m.best_iteration; fv[s] = m.predict(Xv, num_iteration=best[s]); fe[s] = m.predict(Xe, num_iteration=best[s])
         if not kw.get("refit"): np.savez_compressed(path(s), f=fe[s].astype("float32"), fv=fv[s].astype("float32"), best=best[s])
         print(f"  {name} w{i} s{s} best {best[s]} 列{nc} {time.time() - t0:.0f}s", flush=True)
     if kw.get("refit"):
