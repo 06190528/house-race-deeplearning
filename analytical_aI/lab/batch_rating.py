@@ -10,7 +10,10 @@ d = pd.read_pickle(C + "c5_slim.pkl")[["race_id", "horse_id", "horse_number", "d
 x = pd.read_pickle("ids.pkl.gz"); x = x[x.horse_number.notna()].copy(); x["horse_number"] = x.horse_number.astype(int); x = x.drop_duplicates(["race_id", "horse_number"])
 d = d.merge(x[["race_id", "horse_number", "jockey_id", "last_3f", "c1"]], on=["race_id", "horse_number"], how="left"); 
 if yk == "mkt": o = pd.read_pickle(C + "final_odds.pkl"); o["race_id"] = o.race_id.astype(str); d = d.merge(o.drop_duplicates(["race_id", "horse_number"]), on=["race_id", "horse_number"], how="left")
-d = d.sort_values(["date", "race_id"], kind="stable").reset_index(drop=True); race = pd.factorize(d.race_id)[0]; h, hu = pd.factorize(d.horse_id.astype(str)); j = pd.factorize(d.jockey_id.astype(str))[0]; nh, nj = h.max() + 1, j.max() + 1
+d = d.sort_values(["date", "race_id"], kind="stable").reset_index(drop=True)
+import os
+if os.environ.get("BR_CUT"): d = d[d.date < os.environ["BR_CUT"]].reset_index(drop=True); nm += "_cut"   # 切り詰め検査
+race = pd.factorize(d.race_id)[0]; h, hu = pd.factorize(d.horse_id.astype(str)); j = pd.factorize(d.jockey_id.astype(str))[0]; nh, nj = h.max() + 1, j.max() + 1
 day = d.date.values.astype("datetime64[D]").astype(int); w0 = np.where(d.track_type.astype(str).str.startswith("芝"), .3, 1.); n = np.bincount(race)[race]
 def rmin(a): return pd.Series(a).groupby(race).transform("min").values
 if yk == "time":
@@ -22,6 +25,7 @@ else: y = -(d.c1.values.astype(float) - 1) / np.maximum(n - 1, 1); y[(d.c1.value
 ok = np.isfinite(y); y, h, j, race, day, w0 = y[ok], h[ok], j[ok], race[ok], day[ok], w0[ok]; race = pd.factorize(race)[0]; cn = np.bincount(race).astype(float); y = y - (np.bincount(race, y) / cn)[race]
 # 評価行
 tg = pd.DataFrame({"race_id": D.rid, "horse_number": D.hn}).merge(d[["race_id", "horse_number", "horse_id", "jockey_id"]], on=["race_id", "horse_number"], how="left"); assert len(tg) == len(D.rid)
+if os.environ.get("BR_CUT"): assert d.date.max() < pd.Timestamp(os.environ["BR_CUT"])
 gh = pd.Index(hu).get_indexer(tg.horse_id.astype(str)); ju = pd.factorize(d.jockey_id.astype(str))[1]; gj = pd.Index(ju).get_indexer(tg.jockey_id.astype(str)); print("評価行の馬の欠け", (gh < 0).sum(), "騎手の欠け", (tg.jockey_id.isna()).sum(), "行", len(y), "馬", nh, "騎手", nj, flush=True)
 gday = D.date.astype("datetime64[D]").astype(int); days = np.unique(gday); th = np.zeros(nh); ph = np.zeros(nj); O = np.full((len(gday), 3), np.nan, "float32"); t0 = time.time(); cut = int(hl * 3.5)
 for q, T in enumerate(days):

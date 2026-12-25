@@ -26,5 +26,5 @@ if __name__ == "__main__":
     out, wins, names = sys.argv[1], [int(x) for x in sys.argv[2].split(",")], sys.argv[3].split("+"); ref = sys.argv[4] if len(sys.argv) > 4 else "b2"
     D = K.load(); P = {}
     for i in wins: w, P[i] = fit(D, names, i); print("窓", i, "係数(市場,", *names, ")", w.round(3), flush=True)
-    R = None if ref == "b2" else {i: fit(D, [ref], i)[1] for i in wins}
+    R = None if ref == "b2" else {i: fit(D, ref.split("+"), i)[1] for i in wins}
     K.compare(D, P, out, ref=R, note="合成 " + "+".join(names) + " 対 " + ref)

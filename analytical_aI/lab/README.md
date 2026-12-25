@@ -13,4 +13,6 @@ Windows の `work_lab` で動かす。土台は表示5分前のオッズ(work_t5
 | batch_rating.py, brf.py, extract_ids.py | 毎日まとめて解き直すレーティング |
 | confirm_*.py | 後半2窓(1回だけ)の実行 |
 
+次の候補(選定用のみ): `batch_rating.py` ×4 → `brf.py brg brg t365 m365 t90 l365` → `train.py mtbr ... add=mt,brg` と `nnx.py nnbr <窓> mt,brg`。`leak_br.py` は切り詰め検査。
+
 最終案の再現: `train.py mt <窓> 100,101,102,103,104 add=mt` → `nnmt.py <窓>` → `stack.py <名前> <窓> mt:100-101-102-103-104+nnmt`
