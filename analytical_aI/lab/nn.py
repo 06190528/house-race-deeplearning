@@ -91,6 +91,7 @@ def train_one(D, P, A, seed, i):
         print(f"    s{seed} ep{ep} 最良 {best[0]:.5f}(ep {best[2]:.2f}) 市場 {mk:.5f} {time.time() - t0:.0f}s", flush=True)
         if bad >= 12: break
     print(f"  w{i} s{seed} 検証 {best[0]:.5f} ep {best[2]:.2f}", flush=True)
+    global LAST; LAST = best[1]   # 固定用(freeze.py が保存する)
     return predict(best[1], A[nt:])
 
 

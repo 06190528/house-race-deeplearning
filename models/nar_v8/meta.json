@@ -1,0 +1,77 @@
+{
+ "frozen_on": "2026-12-25",
+ "train_rows": 616053,
+ "train_races": 60380,
+ "train_date_min": "2021-05-04",
+ "train_date_max": "2026-11-30",
+ "val_date_min": "2026-06-23",
+ "stack": {
+  "main": {
+   "names": [
+    "mtbr",
+    "nnbr",
+    "mtbrsoftR",
+    "mtbrpl"
+   ],
+   "w": [
+    1.0696449316948613,
+    -0.021778972671244425,
+    0.39713473755218925,
+    0.4786629510467778,
+    0.6022148726550467
+   ],
+   "val_nll": 1.524645987128937,
+   "market_nll": 1.6122602722650676
+  },
+  "b2": {
+   "names": [
+    "b2"
+   ],
+   "w": [
+    0.9819295748197652,
+    1.1323771086201273
+   ],
+   "val_nll": 1.5461577087060183,
+   "market_nll": 1.6122602722650676
+  }
+ },
+ "seeds": {
+  "b2": "100,101,102,103,104",
+  "mtbr": "100,101,102,103,104",
+  "mtbrpl": "100,101",
+  "mtbrsoftR": "100,101"
+ },
+ "nn_seeds": [
+  0,
+  1,
+  2
+ ],
+ "extra": [
+  "mt",
+  "brg"
+ ],
+ "files": {
+  "fz_b2_s100.txt": "4127339564a10ba46012761229c6bf9b9677e8a6bfca83e4b578c0dc1dc50214",
+  "fz_b2_s101.txt": "d4d70b935d5507b8ff80c972c26f0d7903386c818bb6238f28d3ff260c4f1744",
+  "fz_b2_s102.txt": "0c51f4af918a31c40c8cd2e2562cf62075ce9acb7f870d5f4b109df7d1554b08",
+  "fz_b2_s103.txt": "96f69dac5f1b2cbd5f5d5595f3939a3f33e41b689840ebd0e9f83cffc55356f1",
+  "fz_b2_s104.txt": "eba43061067cfa2e339330cfc18705c50815ff7a9945113a5b157105dde797c1",
+  "fz_mtbr_s100.txt": "9af79852250c0848649cb21446a10e0619e57dbcfd6d480ae7e2e770e3d2d207",
+  "fz_mtbr_s101.txt": "f793e0f63366df2e78a063eb7b0c02f320346aef3a62624762c78c9497d7b102",
+  "fz_mtbr_s102.txt": "2f98e848eca6e52454a26475c2bae6f4bd45601669ceb81e9001fdc47c826b60",
+  "fz_mtbr_s103.txt": "1be0c8aeb96d6fa5978a923c9500a76905083f3dcf16b2dfbaa78a8f3977cf2e",
+  "fz_mtbr_s104.txt": "c5be47bded0c206b2f0ec8853af54e7c4a61eb77156e89ca09139c3deb5da761",
+  "fz_mtbrpl_s100.txt": "bd8a066105e021faeba62a84ad6a1b0ec1729d58d0964ad9e4915b22791ab800",
+  "fz_mtbrpl_s101.txt": "4e6e3d3205fe1b28905cbb235d49a11bad178753f19569a3037f934d2dc046c5",
+  "fz_mtbrsoftR_s100.txt": "5eb5948e5b49f49f66f2c79455818bbefa1a69906a83cdda87ee594af913cc98",
+  "fz_mtbrsoftR_s101.txt": "e9f25358e51602f2a8fea526b54646cbe568ca883d3bd297d615f3918ee3c8fa",
+  "nnbr_s0.npz": "8d48d462a5c718b6c395ef12bbaf24fff858a729a3f7741f77179ae7292a29ba",
+  "nnbr_s1.npz": "526007b552c1e6b02eaee1b34dcda32b544316911f5f3a08328f576bb09dbd7a",
+  "nnbr_s2.npz": "d7349bee94dd3d2fda99a9211ea81d480e5fb1a2cfd90e25d5ce7f7464737fe5"
+ },
+ "npy": {
+  "X": "6d3ea82be26678b1e8d18cc6ce6a2461cf3d9ef084eb8527a2d5917f788c9f2d",
+  "mt": "a8eb30f47014dac5de6d4847377a21f73bc5528d45d38ce83d8c6f4288ef9a85",
+  "brg": "25669fa8b11bf2012b34fed24c3e2880041b3346c0b2ea765853a2e435866400"
+ }
+}
