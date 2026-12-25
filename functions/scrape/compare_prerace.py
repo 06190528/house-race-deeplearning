@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """capture_prerace_nar.py が保存した出馬表(発走前)と結果ページ(発走後)で、当日の入力の値が同じかを比べる。登録 memos/prereg_prerace_check.md
 
-使い方(functions/scrape で。bs4 が要る): python compare_prerace.py [--date YYYYMMDD …]   (既定は保存のある全日)
+使い方(functions/scrape で。bs4 が要る): python compare_prerace.py [--date YYYYMMDD …]   (既定は保存のある全日)。Windows では ..\\..\\.venv-win\\Scripts\\python.exe で実行(Python312 には bs4 が無い)
 出力: 項目ごとの不一致の割合と例。着順・タイム・払戻は読まない(前向き検証の成績を見ないため)。
 比べる項目: 天候・馬場状態・距離・本賞金 / 馬番・性齢・斤量・騎手・調教師・馬体重・増減。取消(発走前にいて結果に居ない馬)は数だけ。
 """
